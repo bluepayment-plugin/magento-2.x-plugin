@@ -394,7 +394,7 @@ class Gateways extends Data
      */
     protected function isBlikZeroEnabled(StoreInterface $store): bool
     {
-        return (boolean) $this->scopeConfig->getValue(
+        return (bool) $this->scopeConfig->getValue(
             'payment/bluepayment/blik_zero',
             ScopeInterface::SCOPE_STORE,
             $store->getCode()

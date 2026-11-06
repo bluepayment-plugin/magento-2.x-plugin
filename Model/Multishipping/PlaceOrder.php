@@ -172,10 +172,10 @@ class PlaceOrder implements PlaceOrderInterface
                 }
 
                 if (!$order->getIsVirtual()
-                    && ((double)$order->getShippingAmount() || $order->getShippingDescription())
+                    && ((float)$order->getShippingAmount() || $order->getShippingDescription())
                 ) {
                     $productsList[] = [
-                        'subAmount' => $useBaseCurrency ? (double)$order->getBaseShippingAmount() : (double)$order->getShippingAmount(),
+                        'subAmount' => $useBaseCurrency ? (float)$order->getBaseShippingAmount() : (float)$order->getShippingAmount(),
                         'params' => [
                             'productName' => __('Shipping & Handling')->render(),
                         ],
