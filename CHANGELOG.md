@@ -1,3 +1,6 @@
+## Wersja 2.32.1-p4
+- Poprawiliśmy zapis i synchronizację zwrotów.
+
 ## Wersja 2.32.1-p3
 - Poprawiliśmy obsługę żądań.
 

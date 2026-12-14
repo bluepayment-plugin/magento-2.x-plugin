@@ -1,3 +1,6 @@
+## Version 2.32.1-p4
+- Fix refund saving and status synchronization.
+
 ## Version 2.32.1-p3
 - Improve request validation.
 
