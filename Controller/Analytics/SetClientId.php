@@ -48,17 +48,28 @@ class SetClientId implements HttpPostActionInterface
      */
     public function execute()
     {
-        $client_id = $this->request->getParam('client_id');
-
-        $quote = $this->analytics->getQuote();
-        $quote->setGaClientId($client_id);
-
-        $this->cartRepository->save($quote);
-
         /** @var Json $resultJson */
         $resultJson = $this->jsonFactory->create();
+        $clientId = $this->request->getParam('client_id');
+
+        if (!is_string($clientId) || preg_match('/^[A-Za-z0-9._-]{1,64}$/', $clientId) !== 1) {
+            return $resultJson->setHttpResponseCode(400)->setData(['error' => true]);
+        }
+
+        $quote = $this->analytics->getQuote();
+        if (!$quote->getId()) {
+            return $resultJson->setData([
+                'client_id' => $clientId,
+                'cart_store_id' => null,
+                'store_id' => $this->storeManager->getStore()->getId(),
+            ]);
+        }
+
+        $quote->setGaClientId($clientId);
+        $this->cartRepository->save($quote);
+
         return $resultJson->setData([
-            'client_id' => $client_id,
+            'client_id' => $clientId,
             'cart_store_id' => $quote->getStoreId(),
             'store_id' => $this->storeManager->getStore()->getId(),
         ]);

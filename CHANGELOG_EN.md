@@ -1,3 +1,7 @@
+## Version 2.31.2-p5
+- Hardened ITN/recurring notification validation and WebAPI transaction status verification.
+- Reduced sensitive data written to module logs and improved multi-currency and multishipping handling.
+
 ## Version 2.31.2-p4
 - Fix refund saving and status synchronization.
 
