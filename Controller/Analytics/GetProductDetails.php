@@ -4,13 +4,12 @@ namespace BlueMedia\BluePayment\Controller\Analytics;
 
 use BlueMedia\BluePayment\Model\Analytics;
 use Magento\Catalog\Api\ProductRepositoryInterface;
+use Magento\Catalog\Model\Product;
 use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
-use Magento\Quote\Api\CartRepositoryInterface;
-use Magento\Quote\Api\Data\CartInterface;
-use Magento\Store\Model\StoreManagerInterface;
+use Magento\Framework\Exception\NoSuchEntityException;
 
 class GetProductDetails implements HttpPostActionInterface
 {
@@ -43,11 +42,24 @@ class GetProductDetails implements HttpPostActionInterface
      */
     public function execute()
     {
-        $productId = $this->request->getParam('product_id');
-        $product = $this->productRepository->getById($productId);
-
         /** @var Json $resultJson */
         $resultJson = $this->jsonFactory->create();
+        $productId = (int) $this->request->getParam('product_id');
+
+        try {
+            /** @var Product $product */
+            $product = $this->productRepository->getById($productId);
+        } catch (NoSuchEntityException $e) {
+            return $resultJson->setHttpResponseCode(404)->setData([]);
+        }
+
+        if ($product->isDisabled()
+            || !$product->isVisibleInSiteVisibility()
+            || !in_array((int) $product->getStore()->getWebsiteId(), array_map('intval', (array) $product->getWebsiteIds()), true)
+        ) {
+            return $resultJson->setHttpResponseCode(404)->setData([]);
+        }
+
         return $resultJson->setData([
             'id' => $product->getSku(),
             'name' => $product->getName(),

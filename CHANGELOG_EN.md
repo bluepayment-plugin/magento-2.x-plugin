@@ -1,3 +1,7 @@
+## Version 2.34.6-p2
+- Hardened ITN/recurring notification validation and WebAPI transaction status verification.
+- Reduced sensitive data written to module logs and improved multi-currency and multishipping handling.
+
 ## Version 2.34.6-p1
 - Improve request validation.
 

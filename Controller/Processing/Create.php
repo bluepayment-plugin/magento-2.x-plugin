@@ -143,7 +143,37 @@ class Create extends Action
                 'sessionLastRealOrderSessionId' => $sessionLastRealOrderSessionId
             ]);
 
+            $gatewayId = (int) $this->getRequest()->getParam('gateway_id', 0);
+            $automatic = (bool) $this->getRequest()->getParam('automatic', false);
+            $cardIndex = (int) $this->getRequest()->getParam('card_index', 0);
+            $paymentToken = (string) $this->getRequest()->getParam('token', '');
+            $resultJson = $this->resultJsonFactory->create();
+
             $order = $this->orderFactory->create()->loadByIncrementId($sessionLastRealOrderSessionId);
+            if (!$order->getId()) {
+                $this->logger->info('CREATE:' . __LINE__, ['Zamówienie bez identyfikatora']);
+                return $automatic === true
+                    ? $resultJson->setData(['error' => true])
+                    : $this->_redirect('checkout/cart');
+            }
+
+            $orderPayment = $order->getPayment();
+            $orderPaymentState = $orderPayment
+                ? (string) $orderPayment->getAdditionalInformation('bluepayment_state')
+                : '';
+            $isPaid = $orderPaymentState === Payment::PAYMENT_STATUS_SUCCESS
+                || (float) $order->getTotalPaid() > 0
+                || $order->getState() === Order::STATE_COMPLETE;
+            if ($isPaid || in_array($order->getState(), [Order::STATE_CLOSED, Order::STATE_CANCELED], true)) {
+                if ($automatic === true) {
+                    return $resultJson->setData(['error' => true]);
+                }
+
+                return $this->_redirect(
+                    $isPaid ? 'checkout/onepage/success' : 'checkout/cart',
+                    ['_scope' => $order->getStoreId(), '_secure' => true]
+                );
+            }
 
             if ($this->configProvider->isUseBaseCurrency((int) $order->getStoreId())) {
                 $currency = $order->getBaseCurrencyCode();
@@ -165,20 +195,9 @@ class Create extends Action
                 ScopeInterface::SCOPE_STORE
             );
             $orderId        = $order->getRealOrderId();
-            $agreementsIds  = $order->getPayment()->hasAdditionalInformation('agreements_ids')
-                ? array_unique(explode(',', $order->getPayment()->getAdditionalInformation('agreements_ids') ?: ''))
+            $agreementsIds  = $orderPayment && $orderPayment->hasAdditionalInformation('agreements_ids')
+                ? array_unique(explode(',', $orderPayment->getAdditionalInformation('agreements_ids') ?: ''))
                 : [];
-
-            if (!$order->getId()) {
-                $this->logger->info('CREATE:' . __LINE__, ['Zamówienie bez identyfikatora']);
-            }
-
-            $gatewayId = (int) $this->getRequest()->getParam('gateway_id', 0);
-            $automatic = (bool) $this->getRequest()->getParam('automatic', false);
-            $cardIndex = (int) $this->getRequest()->getParam('card_index', 0);
-            $paymentToken = (string) $this->getRequest()->getParam('token', '');
-
-            $resultJson = $this->resultJsonFactory->create();
 
             $unchangeableStatuses = $this->configProvider->getUnchangableStatuses();
             $status = $this->configProvider->getStatusWaitingPayment();
@@ -211,6 +230,11 @@ class Create extends Action
             ]);
 
             if (ConfigProvider::CARD_GATEWAY_ID == $gatewayId && $automatic === true) {
+                if ($paymentToken === '') {
+                    $resultJson->setData(['error' => true]);
+                    return $resultJson;
+                }
+
                 $params = $this->bluepayment->getFormRedirectFields(
                     $order,
                     $gatewayId,
@@ -220,25 +244,18 @@ class Create extends Action
                     $paymentToken
                 );
 
-                if ($paymentToken !== '') {
-                    $resultJson->setData(
-                        $this->prepareWidgetTokenJsonResponse($order, $serviceId, $sharedKey, $params)
-                    );
-                    return $resultJson;
-                }
-
-                $hashData  = [$serviceId, $orderId, $sharedKey];
-                $redirectHash = $this->helper->generateAndReturnHash($hashData);
-
-                $result = $this->prepareIframeJsonResponse($this->bluepayment->getUrlGateway(), $redirectHash, $params);
-
-                $resultJson->setData($result);
+                $resultJson->setData(
+                    $this->prepareWidgetTokenJsonResponse($order, $serviceId, $sharedKey, $params)
+                );
                 return $resultJson;
             }
 
             if (ConfigProvider::BLIK_GATEWAY_ID == $gatewayId && $automatic === true) {
                 $authorizationCode = $this->getRequest()->getParam('code', 0);
-                $this->logger->info('CREATE:' . __LINE__, ['authorizationCode' => $authorizationCode]);
+                $this->logger->info('CREATE:' . __LINE__, [
+                    'orderId' => $orderId,
+                    'gatewayId' => $gatewayId,
+                ]);
 
                 if ($this->validateBlikCode($authorizationCode)) {
                     $params = $this->bluepayment->getFormRedirectFields(
@@ -259,10 +276,7 @@ class Create extends Action
                     }
 
                     $hashData  = [$serviceId, $orderId, $sharedKey];
-                    $this->logger->info('CREATE:' . __LINE__, ['hashData' => $hashData]);
-
                     $hash = $this->helper->generateAndReturnHash($hashData);
-                    $this->logger->info('CREATE:' . __LINE__, ['hash' => $hash]);
 
                     $params = [
                         'ServiceID' => $serviceId,
@@ -290,7 +304,10 @@ class Create extends Action
             if (ConfigProvider::GPAY_GATEWAY_ID == $gatewayId && $automatic === true) {
                 $token = $this->getRequest()->getParam('token');
 
-                $this->logger->info('CREATE:' . __LINE__, ['token' => $token]);
+                $this->logger->info('CREATE:' . __LINE__, [
+                    'orderId' => $orderId,
+                    'gatewayId' => $gatewayId,
+                ]);
 
                 $params = $this->bluepayment->getFormRedirectFields(
                     $order,
@@ -311,10 +328,7 @@ class Create extends Action
                 }
 
                 $hashData  = [$serviceId, $orderId, $sharedKey];
-                $this->logger->info('CREATE:' . __LINE__, ['hashData' => $hashData]);
-
                 $hash = $this->helper->generateAndReturnHash($hashData);
-                $this->logger->info('CREATE:' . __LINE__, ['hash' => $hash]);
 
                 $params = [
                     'ServiceID' => $serviceId,
@@ -331,6 +345,11 @@ class Create extends Action
             }
 
             if (ConfigProvider::ONECLICK_GATEWAY_ID == $gatewayId) {
+                if ($automatic === true && $paymentToken === '') {
+                    $resultJson->setData(['error' => true]);
+                    return $resultJson;
+                }
+
                 $params = $this->bluepayment->getFormRedirectFields(
                     $order,
                     $gatewayId,
@@ -342,19 +361,9 @@ class Create extends Action
                 );
 
                 if ($automatic === true) {
-                    if ($paymentToken !== '') {
-                        $resultJson->setData(
-                            $this->prepareWidgetTokenJsonResponse($order, $serviceId, $sharedKey, $params)
-                        );
-                        return $resultJson;
-                    }
-
-                    $hashData  = [$serviceId, $orderId, $sharedKey];
-                    $redirectHash = $this->helper->generateAndReturnHash($hashData);
-
-                    $result = $this->prepareIframeJsonResponse($this->bluepayment->getUrlGateway(), $redirectHash, $params);
-
-                    $resultJson->setData($result);
+                    $resultJson->setData(
+                        $this->prepareWidgetTokenJsonResponse($order, $serviceId, $sharedKey, $params)
+                    );
                     return $resultJson;
                 }
 
@@ -370,7 +379,11 @@ class Create extends Action
                 $redirecturl = property_exists($xml, 'redirecturl') ? (string) $xml->redirecturl : null;
                 if ($redirecturl) {
                     // 3DS
-                    $this->logger->info('CREATE:' . __LINE__, ['redirecturl' => $redirecturl]);
+                    $this->logger->info('CREATE:' . __LINE__, [
+                        'orderId' => $orderId,
+                        'gatewayId' => $gatewayId,
+                        'hasRedirectUrl' => true,
+                    ]);
 
                     /** @var Http $response */
                     $response = $this->getResponse();
@@ -409,7 +422,11 @@ class Create extends Action
             $redirecturl = property_exists($xml, 'redirecturl') ? (string)$xml->redirecturl : null;
 
             if ($redirecturl !== null) {
-                $this->logger->info('CREATE:' . __LINE__, ['redirecturl' => $redirecturl]);
+                $this->logger->info('CREATE:' . __LINE__, [
+                    'orderId' => $orderId,
+                    'gatewayId' => $gatewayId,
+                    'hasRedirectUrl' => true,
+                ]);
 
                 $waitingPage = $this->scopeConfig->getValue(
                     'payment/bluepayment/waiting_page',
@@ -466,25 +483,6 @@ class Create extends Action
     }
 
     /**
-     * @param  string  $gatewayUrl
-     * @param  string  $redirectHash
-     * @param  array  $params
-     *
-     * @return array
-     */
-    private function prepareIframeJsonResponse(string $gatewayUrl, string $redirectHash, array $params): array
-    {
-        $params['ScreenType'] = self::IFRAME_GATEWAY_ID;
-        $params['GatewayID'] = (string) $params['GatewayID'];
-
-        return [
-            'gateway_url' => $gatewayUrl,
-            'redirectHash' => $redirectHash,
-            'params' => $params,
-        ];
-    }
-
-    /**
      * @param  string  $authorizationCode
      * @param  array  $params
      *
@@ -524,9 +522,24 @@ class Create extends Action
      */
     private function sendRequest(array $params)
     {
-        $this->logger->info('CREATE:' . __LINE__, ['params' => $params]);
+        $this->logger->info('CREATE:' . __LINE__, [
+            'serviceId' => $params['ServiceID'] ?? null,
+            'orderId' => $params['OrderID'] ?? null,
+            'amount' => $params['Amount'] ?? null,
+            'currency' => $params['Currency'] ?? null,
+            'gatewayId' => $params['GatewayID'] ?? null,
+        ]);
         $response = $this->bluepayment->sendRequest($params);
-        $this->logger->info('CREATE:' . __LINE__, ['response' => (array) $response]);
+        $this->logger->info('CREATE:' . __LINE__, [
+            'orderId' => $params['OrderID'] ?? null,
+            'gatewayId' => $params['GatewayID'] ?? null,
+            'confirmation' => $response !== false && property_exists($response, 'confirmation')
+                ? (string) $response->confirmation
+                : null,
+            'status' => $response !== false && property_exists($response, 'status')
+                ? (string) $response->status
+                : null,
+        ]);
 
         return $response;
     }

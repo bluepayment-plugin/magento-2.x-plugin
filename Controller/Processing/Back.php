@@ -115,7 +115,10 @@ class Back extends Action
         /** @var array $params */
         $params = $this->getRequest()->getParams();
 
-        $this->logger->info('BACK:' . __LINE__, ['params' => $params]);
+        $this->logger->info('BACK:' . __LINE__, [
+            'orderId' => $params['OrderID'] ?? null,
+            'serviceId' => $params['ServiceID'] ?? null,
+        ]);
         try {
             $orderId = $params['OrderID'] ?? '';
             $hash = $params['Hash'] ?? null;

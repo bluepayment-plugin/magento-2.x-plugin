@@ -20,6 +20,7 @@ class Data extends \Magento\Payment\Helper\Data
 {
     public const FAILED_CONNECTION_RETRY_COUNT = 5;
     public const MESSAGE_ID_STRING_LENGTH = 32;
+    public const CONTINUATION_HASH_DOMAIN = 'bluepayment_continue';
 
     /** @var Logger */
     public $logger;
@@ -89,10 +90,9 @@ class Data extends \Magento\Payment\Helper\Data
         );
         $values_array = array_values($data);
         $values_array_filter = array_filter(($values_array));
-        $comma_separated = implode(",", $values_array_filter);
-        $replaced = str_replace(",", $separator, $comma_separated);
+        $joined = implode($separator, $values_array_filter);
 
-        return hash($algorithm, $replaced);
+        return hash($algorithm, $joined);
     }
 
     /**
@@ -104,7 +104,7 @@ class Data extends \Magento\Payment\Helper\Data
      * @param mixed $hash
      * @return bool
      */
-    public function isValidReturnHash($serviceId, string $orderId, $sharedKey, $hash): bool
+    public function isValidReturnHash($serviceId, string $orderId, $sharedKey, $hash, ?int $storeId = null): bool
     {
         if (!is_string($hash) || !is_string($sharedKey)
             || empty(trim((string) $serviceId)) || empty(trim($sharedKey))
@@ -112,13 +112,30 @@ class Data extends \Magento\Payment\Helper\Data
             return false;
         }
 
-        return hash_equals($this->generateAndReturnHash([$serviceId, $orderId, $sharedKey]), $hash);
+        return hash_equals($this->generateAndReturnHash([$serviceId, $orderId, $sharedKey], $storeId), $hash);
     }
 
     /**
-     * Sign a continuation link only for an existing order with complete credentials.
+     * Sign a continuation link using a dedicated domain so it cannot be replayed as a return or ITN signature.
      */
     public function generateContinuationHash(Order $order, string $serviceId, string $sharedKey): ?string
+    {
+        if (!$order->getId() || empty(trim($serviceId)) || empty(trim($sharedKey))) {
+            return null;
+        }
+
+        return $this->generateAndReturnHash([
+            self::CONTINUATION_HASH_DOMAIN,
+            $serviceId,
+            $order->getIncrementId(),
+            $sharedKey,
+        ], (int) $order->getStoreId());
+    }
+
+    /**
+     * Legacy continuation link signature (without domain prefix) for previously emailed links.
+     */
+    public function generateLegacyContinuationHash(Order $order, string $serviceId, string $sharedKey): ?string
     {
         if (!$order->getId() || empty(trim($serviceId)) || empty(trim($sharedKey))) {
             return null;

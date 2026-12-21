@@ -96,8 +96,18 @@ class PaymentStatus extends Action
     {
         $resultJson = $this->resultJsonFactory->create();
         $orderId = $this->getRequest()->getParam('OrderID', false);
+        $hasOrderIdParam = $orderId !== false;
 
-        if ($orderId) {
+        if ($hasOrderIdParam) {
+            if (!is_string($orderId) || trim($orderId) === '') {
+                $resultJson->setData([
+                    'error' => true,
+                    'message' => 'Invalid hash.',
+                ]);
+
+                return $resultJson;
+            }
+
             if (substr($orderId, 0, strlen(Payment::QUOTE_PREFIX)) === Payment::QUOTE_PREFIX) {
                 $quoteId = substr($orderId, strlen(Payment::QUOTE_PREFIX));
 
@@ -116,28 +126,38 @@ class PaymentStatus extends Action
         if (!$order || !$order->getId()) {
             $resultJson->setData([
                 'error' => true,
-                'message' => (string) __('Unable to retrieve payment status.'),
+                'message' => $hasOrderIdParam
+                    ? 'Invalid hash.'
+                    : (string) __('Unable to retrieve payment status.'),
             ]);
 
             return $resultJson;
         }
 
+        $storeId = (int) $order->getStoreId();
+        $useBaseCurrency = $this->scopeConfig->isSetFlag(
+            'payment/bluepayment/use_base_currency',
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+        $currency = strtolower(
+            $useBaseCurrency ? (string) $order->getBaseCurrencyCode() : (string) $order->getOrderCurrencyCode()
+        );
+        $serviceId = $this->scopeConfig->getValue(
+            'payment/bluepayment/' . $currency . '/service_id',
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+        $sharedKey = $this->scopeConfig->getValue(
+            'payment/bluepayment/' . $currency . '/shared_key',
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+
         if ($orderId) {
-            $hash       = $this->getRequest()->getParam('Hash');
+            $hash = $this->getRequest()->getParam('Hash');
 
-            $currency   = strtolower($order->getOrderCurrencyCode());
-            $serviceId = $this->scopeConfig->getValue(
-                'payment/bluepayment/' . $currency . '/service_id',
-                ScopeInterface::SCOPE_STORE,
-                $order->getStoreId()
-            );
-            $sharedKey = $this->scopeConfig->getValue(
-                'payment/bluepayment/' . $currency . '/shared_key',
-                ScopeInterface::SCOPE_STORE,
-                $order->getStoreId()
-            );
-
-            if (!$this->helper->isValidReturnHash($serviceId, $orderId, $sharedKey, $hash)) {
+            if (!$this->helper->isValidReturnHash($serviceId, $orderId, $sharedKey, $hash, $storeId)) {
                 // Check hash for being sure.
 
                 $resultJson->setData([
@@ -152,29 +172,23 @@ class PaymentStatus extends Action
         }
 
         try {
-            // Get last order data.
-            $currency = $order->getOrderCurrencyCode();
-
             // Get payment info
             /** @var Order\Payment $payment */
             $payment = $order->getPayment();
             $status = $payment->getAdditionalInformation('bluepayment_state');
 
-            // Get ServiceID and SharedKey for order currency
-            $serviceId = $this->scopeConfig->getValue(
-                'payment/bluepayment/' . strtolower($currency) . '/service_id',
-                ScopeInterface::SCOPE_STORE,
-                $order->getStoreId()
-            );
-            $sharedKey = $this->scopeConfig->getValue(
-                'payment/bluepayment/' . strtolower($currency) . '/shared_key',
-                ScopeInterface::SCOPE_STORE,
-                $order->getStoreId()
-            );
+            if (empty(trim((string) $serviceId)) || empty(trim((string) $sharedKey))) {
+                $resultJson->setData([
+                    'error' => true,
+                    'message' => (string) __('Unable to retrieve payment status.'),
+                ]);
+
+                return $resultJson;
+            }
 
             // Generate hash
             $hashData = [$serviceId, $orderId, $sharedKey];
-            $hash = $this->helper->generateAndReturnHash($hashData);
+            $hash = $this->helper->generateAndReturnHash($hashData, $storeId);
 
             $resultJson->setData([
                 'Status' => $status,
