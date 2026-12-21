@@ -7,6 +7,7 @@ use BlueMedia\BluePayment\Api\TransactionRepositoryInterface;
 use BlueMedia\BluePayment\Block\Form;
 use BlueMedia\BluePayment\Block\Info;
 use BlueMedia\BluePayment\Exception\EmptyRemoteIdException;
+use BlueMedia\BluePayment\Exception\WebapiUnavailableException;
 use BlueMedia\BluePayment\Helper\Data;
 use BlueMedia\BluePayment\Helper\Gateways;
 use BlueMedia\BluePayment\Helper\Refunds;
@@ -17,6 +18,7 @@ use BlueMedia\BluePayment\Model\ResourceModel\Card\CollectionFactory as CardColl
 use BlueMedia\BluePayment\Model\ResourceModel\Gateway\CollectionFactory as GatewayFactory;
 use DateTimeZone;
 use DOMDocument;
+use DOMElement;
 use DOMException;
 use Exception;
 use Magento\Framework\Api\AttributeValueFactory;
@@ -536,6 +538,15 @@ class Payment extends AbstractMethod
             }
         }
 
+        $hashSeparator = (string) $this->configProvider->getHashSeparator((int) $order->getStoreId());
+        if ($hashSeparator !== '') {
+            foreach ($params as $key => $value) {
+                if (is_string($value)) {
+                    $params[$key] = str_replace($hashSeparator, '', $value);
+                }
+            }
+        }
+
         $hashArray = array_values(self::sortParams($params));
         $hashArray[] = $sharedKey;
 
@@ -594,7 +605,13 @@ class Payment extends AbstractMethod
      */
     public function processStatusPayment(SimpleXMLElement $response)
     {
-        $serviceId = (string) $response->serviceID;
+        if ($response->getName() !== 'transactionList') {
+            $this->bmLooger->error('PAYMENT: ' . __LINE__ . ' - Invalid ITN root element');
+
+            return false;
+        }
+
+        $serviceId = trim((string) $response->serviceID);
         $storeAndCurrency = $this->getStoreByServiceId->execute($serviceId);
 
         if ($storeAndCurrency === false) {
@@ -628,7 +645,13 @@ class Payment extends AbstractMethod
      */
     public function processRecurring(SimpleXMLElement $response)
     {
-        $serviceId = (string) $response->serviceID;
+        if (!in_array($response->getName(), ['recurringActivation', 'recurringDeactivation'], true)) {
+            $this->bmLooger->error('PAYMENT: ' . __LINE__ . ' - Invalid recurring root element');
+
+            return false;
+        }
+
+        $serviceId = trim((string) $response->serviceID);
         $storeAndCurrency = $this->getStoreByServiceId->execute($serviceId);
 
         if ($storeAndCurrency === false) {
@@ -645,9 +668,9 @@ class Payment extends AbstractMethod
             if ($this->validAllTransaction($response, $store, $currency)) {
                 switch ($response->getName()) {
                     case 'recurringActivation':
-                        return $this->saveCardData($response, $store);
+                        return $this->saveCardData($response, $store, $currency);
                     case 'recurringDeactivation':
-                        return $this->deleteCardData($response, $store);
+                        return $this->deleteCardData($response, $store, $currency);
                     default:
                         break;
                 }
@@ -670,51 +693,70 @@ class Payment extends AbstractMethod
      * @throws AlreadyExistsException
      * @throws DOMException
      */
-    private function saveCardData(SimpleXMLElement $data, StoreInterface $store): string
-    {
-        $orderId = $data->transaction->orderID;
+    private function saveCardData(
+        SimpleXMLElement $data,
+        StoreInterface $store,
+        string $currency = 'PLN'
+    ): string {
+        $clientHash = trim((string) $data->recurringData->clientHash);
+        if (!$this->isValidClientHash($clientHash)) {
+            return '';
+        }
 
+        $orderId = (string) $data->transaction->orderID;
         $order = $this->orderFactory->create()->loadByIncrementId($orderId);
+        if (!$order->getId()) {
+            return '';
+        }
+
         $customerId = $order->getCustomerId();
-
         $status = self::TRANSACTION_NOTCONFIRMED;
-        $clientHash = (string)$data->recurringData->clientHash;
 
-        if ($customerId) {
+        if ($customerId && isset($data->cardData->index) && trim((string) $data->cardData->index) !== '') {
             $cardData = $data->cardData;
 
-            $cardCollection = $this->cardCollectionFactory->create();
-            $card = $cardCollection->getItemByColumnValue('card_index', (int)$cardData->index);
+            $card = $this->cardCollectionFactory
+                ->create()
+                ->addFieldToFilter('card_index', (int) $cardData->index)
+                ->addFieldToFilter('customer_id', (int) $customerId)
+                ->getFirstItem();
 
-            if ($card === null) {
+            if (!$card->getId()) {
                 $card = $this->cardFactory->create();
-                $card->setData('card_index', (int)$cardData->index);
+                $card->setData('card_index', (int) $cardData->index);
             }
 
-            $card->setData('customer_id', $customerId);
-            $card->setData('validity_year', $cardData->validityYear);
-            $card->setData('validity_month', $cardData->validityMonth);
-            $card->setData('issuer', $cardData->issuer);
-            $card->setData('mask', $cardData->mask);
+            $card->setData('customer_id', (int) $customerId);
+            $card->setData('validity_year', (string) $cardData->validityYear);
+            $card->setData('validity_month', (string) $cardData->validityMonth);
+            $card->setData('issuer', (string) $cardData->issuer);
+            $card->setData('mask', (string) $cardData->mask);
             $card->setData('client_hash', $clientHash);
 
             $this->cardResource->save($card);
             $status = self::TRANSACTION_CONFIRMED;
         }
 
-        return $this->recurringResponse($clientHash, $status, $store);
+        return $this->recurringResponse($clientHash, $status, $store, $currency);
     }
 
     /**
      * @param SimpleXMLElement $data
      * @param StoreInterface $store
+     * @param string $currency
      *
      * @return string
      * @throws DOMException
      */
-    private function deleteCardData(SimpleXMLElement $data, StoreInterface $store): string
-    {
-        $clientHash = (string)$data->recurringData->clientHash;
+    private function deleteCardData(
+        SimpleXMLElement $data,
+        StoreInterface $store,
+        string $currency = 'PLN'
+    ): string {
+        $clientHash = trim((string) $data->recurringData->clientHash);
+        if (!$this->isValidClientHash($clientHash)) {
+            return '';
+        }
 
         /** @var CardResource\Collection $cardCollection */
         $cardCollection = $this->cardCollectionFactory->create();
@@ -722,11 +764,13 @@ class Payment extends AbstractMethod
         /** @var Card $card */
         $card = $cardCollection->getItemByColumnValue('client_hash', $clientHash);
 
-        if ($card !== null) {
-            $this->cardResource->delete($card);
+        if ($card === null) {
+            return '';
         }
 
-        return $this->recurringResponse($clientHash, self::TRANSACTION_CONFIRMED, $store);
+        $this->cardResource->delete($card);
+
+        return $this->recurringResponse($clientHash, self::TRANSACTION_CONFIRMED, $store, $currency);
     }
 
     /**
@@ -792,24 +836,177 @@ class Payment extends AbstractMethod
             'remote_service_id' => $remoteServiceId,
         ]);
 
-        if ($serviceId != $remoteServiceId) {
+        if (trim((string) $serviceId) !== $remoteServiceId) {
             return false;
         }
 
-        $this->checkHashArray = [];
-        $remoteHash = (string)$response->hash;
-        $response->hash = '';
+        $remoteHash = trim((string) $response->hash);
+        if ($remoteHash === ''
+            || !empty($response->getDocNamespaces(true))
+            || !empty($response->getNamespaces(true))
+        ) {
+            return false;
+        }
 
-        $this->checkInList($response);
+        $hashValues = $this->extractStrictHashValues($response, (string) $hashSeparator);
+        if (empty($hashValues)) {
+            return false;
+        }
+
+        $this->checkHashArray = $hashValues;
         $this->checkHashArray[] = $sharedKey;
 
-        $localHash = hash($hashAlgorithm, implode($hashSeparator, $this->checkHashArray));
+        $hashInput = implode($hashSeparator, $this->checkHashArray);
+        $localHash = hash($hashAlgorithm, $hashInput);
 
         $this->bmLooger->info('PAYMENT:' . __LINE__, [
             'serviceId' => $serviceId,
         ]);
 
         return hash_equals($localHash, $remoteHash);
+    }
+
+    /**
+     * Validate notification XML structure (S1/S2/S3) and collect ordered leaf values for hash verification.
+     *
+     * @return string[]|null
+     */
+    private function extractStrictHashValues(SimpleXMLElement $response, string $hashSeparator): ?array
+    {
+        $root = dom_import_simplexml($response);
+        if (!$root instanceof DOMElement) {
+            return null;
+        }
+
+        $rootName = $root->nodeName;
+        if ($rootName === 'transactionList') {
+            if (!isset($response->transactions)
+                || count($response->transactions->children()) !== 1
+                || $response->transactions->children()[0]->getName() !== 'transaction'
+                || !$this->isValidTransactionNode($response->transactions->transaction)
+            ) {
+                return null;
+            }
+        } elseif ($rootName === 'recurringActivation') {
+            if (!isset($response->transaction, $response->recurringData->clientHash)
+                || !$this->isValidTransactionNode($response->transaction)
+                || !$this->isValidClientHash(trim((string) $response->recurringData->clientHash))
+            ) {
+                return null;
+            }
+        } elseif ($rootName === 'recurringDeactivation') {
+            if (!isset($response->recurringData->clientHash)
+                || !$this->isValidClientHash(trim((string) $response->recurringData->clientHash))
+            ) {
+                return null;
+            }
+        } else {
+            return null;
+        }
+
+        $values = [];
+        $hashCount = 0;
+        if (!$this->collectSimpleXmlLeaves($root, $values, $hashSeparator, true, $hashCount) || $hashCount !== 1) {
+            return null;
+        }
+
+        return $values;
+    }
+
+    /**
+     * DOM replacement for checkInList(): rejects attributes, comments, CDATA, PIs, mixed content,
+     * duplicate sibling fields (except verificationStatusReasons), and hash separator in values.
+     *
+     * @param string[] $values
+     */
+    private function collectSimpleXmlLeaves(
+        DOMElement $element,
+        array &$values,
+        string $hashSeparator,
+        bool $isRoot,
+        int &$hashCount
+    ): bool {
+        if ($element->hasAttributes()) {
+            return false;
+        }
+
+        $childElements = [];
+        foreach ($element->childNodes as $child) {
+            if ($child->nodeType === XML_ELEMENT_NODE && $child instanceof DOMElement) {
+                $childElements[] = $child;
+            } elseif ($child->nodeType !== XML_TEXT_NODE) {
+                return false;
+            }
+        }
+
+        if (!empty($childElements)) {
+            foreach ($element->childNodes as $child) {
+                if (!$child instanceof DOMElement && trim($child->nodeValue ?? '') !== '') {
+                    return false;
+                }
+            }
+
+            $seen = [];
+            $allowDuplicates = $element->nodeName === 'verificationStatusReasons';
+            foreach ($childElements as $child) {
+                if (!$allowDuplicates && isset($seen[$child->nodeName])) {
+                    return false;
+                }
+                $seen[$child->nodeName] = true;
+
+                if ($isRoot && $child->nodeName === 'hash') {
+                    $hashCount++;
+                    foreach ($child->childNodes as $hc) {
+                        if ($hc->nodeType !== XML_TEXT_NODE) {
+                            return false;
+                        }
+                    }
+                    if ($child->hasAttributes()
+                        || trim($child->textContent) === ''
+                        || ($hashSeparator !== '' && strpos($child->textContent, $hashSeparator) !== false)
+                    ) {
+                        return false;
+                    }
+                    continue;
+                }
+
+                if (!$this->collectSimpleXmlLeaves($child, $values, $hashSeparator, false, $hashCount)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        $value = $element->textContent;
+        if ($hashSeparator !== '' && strpos($value, $hashSeparator) !== false) {
+            return false;
+        }
+        if ($value !== '') {
+            $values[] = $value;
+        }
+
+        return true;
+    }
+
+    private function isValidTransactionNode(SimpleXMLElement $tx): bool
+    {
+        $names = [];
+        foreach ($tx->children() as $child) {
+            $names[] = $child->getName();
+        }
+
+        return array_slice($names, 0, 4) === ['orderID', 'remoteID', 'amount', 'currency']
+            && preg_match('/^[A-Za-z0-9_-]{1,64}$/', trim((string) $tx->orderID)) === 1
+            && preg_match('/^[A-Za-z0-9_-]{1,64}$/', trim((string) $tx->remoteID)) === 1
+            && preg_match('/^\d+\.\d{2}$/', trim((string) $tx->amount)) === 1
+            && preg_match('/^[A-Z]{3}$/', trim((string) $tx->currency)) === 1
+            && preg_match('/^(?:\d{14}|\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$/', trim((string) $tx->paymentDate)) === 1
+            && in_array(trim((string) $tx->paymentStatus), [
+                self::PAYMENT_STATUS_PENDING,
+                self::PAYMENT_STATUS_SUCCESS,
+                self::PAYMENT_STATUS_FAILURE,
+            ], true);
     }
 
     /**
@@ -830,12 +1027,23 @@ class Payment extends AbstractMethod
         $orderId = (string) $payment->orderID;
         $currency = (string) $payment->currency;
 
-        $this->processNotification
-            ->asyncExecute(
-                $payment,
-                $serviceId,
+        try {
+            $this->processNotification
+                ->asyncExecute(
+                    $payment,
+                    $serviceId,
+                    $storeId
+                );
+        } catch (Exception $e) {
+            $notConfirmedXml = $this->returnConfirmation(
+                $orderId,
+                $currency,
+                self::TRANSACTION_NOTCONFIRMED,
                 $storeId
             );
+
+            throw new WebapiUnavailableException($e->getMessage(), $notConfirmedXml, $e);
+        }
 
         return $this->returnConfirmation(
             $orderId,
@@ -843,22 +1051,6 @@ class Payment extends AbstractMethod
             self::TRANSACTION_CONFIRMED,
             $storeId
         );
-    }
-
-    /**
-     * @param  array|object  $list
-     *
-     * @return void
-     */
-    private function checkInList($list)
-    {
-        foreach ((array)$list as $row) {
-            if (is_object($row)) {
-                $this->checkInList($row);
-            } else {
-                $this->checkHashArray[] = $row;
-            }
-        }
     }
 
     /**
@@ -889,7 +1081,7 @@ class Payment extends AbstractMethod
             $storeId
         );
         $hashData = [$serviceId, $orderId, $confirmation, $sharedKey];
-        $hashConfirmation = $this->helper->generateAndReturnHash($hashData);
+        $hashConfirmation = $this->helper->generateAndReturnHash($hashData, $storeId);
 
         $dom = new DOMDocument('1.0', 'UTF-8');
 
@@ -920,28 +1112,47 @@ class Payment extends AbstractMethod
         return $xml ?: '';
     }
 
+    private function isValidClientHash(string $clientHash): bool
+    {
+        return preg_match('/^[A-Za-z0-9_-]{1,64}$/', $clientHash) === 1;
+    }
+
     /**
      * @param  string  $clientHash
      * @param  string  $status
      * @param  StoreInterface  $store
+     * @param  string  $currency
      *
      * @return string
      * @throws DOMException
      */
-    private function recurringResponse(string $clientHash, string $status, StoreInterface $store): string
-    {
-        $serviceId        = $this->_scopeConfig->getValue(
-            'payment/bluepayment/pln/service_id',
+    private function recurringResponse(
+        string $clientHash,
+        string $status,
+        StoreInterface $store,
+        string $currency = 'PLN'
+    ): string {
+        if (!$this->isValidClientHash($clientHash)) {
+            return '';
+        }
+
+        $currencyPath = strtolower($currency);
+        $serviceId = (string) $this->_scopeConfig->getValue(
+            'payment/bluepayment/' . $currencyPath . '/service_id',
             ScopeInterface::SCOPE_STORE,
             $store
         );
-        $sharedKey        = $this->_scopeConfig->getValue(
-            'payment/bluepayment/pln/shared_key',
+        $sharedKey = (string) $this->_scopeConfig->getValue(
+            'payment/bluepayment/' . $currencyPath . '/shared_key',
             ScopeInterface::SCOPE_STORE,
             $store
         );
+        if (trim($serviceId) === '' || trim($sharedKey) === '') {
+            return '';
+        }
+
         $hashData = [$serviceId, $clientHash, $status, $sharedKey];
-        $hashConfirmation = $this->helper->generateAndReturnHash($hashData);
+        $hashConfirmation = $this->helper->generateAndReturnHash($hashData, (int) $store->getId());
 
         $dom = new DOMDocument('1.0', 'UTF-8');
 
@@ -1007,12 +1218,9 @@ class Payment extends AbstractMethod
     {
         /** @var Order $order */
         $order = $payment->getOrder();
-        $ip = $order->getRemoteIp();
 
         $this->bmLooger->info('PAYMENT:' . __LINE__, [
-            'ip' => $ip,
-            'incrementId' => $order->getIncrementId(),
-            'additionalInformation' => $payment->getAdditionalInformation(),
+            'orderId' => $order->getIncrementId(),
         ]);
 
         $createOrder = $payment->getAdditionalInformation('create_payment') === true || $order->getRemoteIp() === null;
@@ -1028,9 +1236,8 @@ class Payment extends AbstractMethod
                 : [];
 
             $this->bmLooger->info('PAYMENT:' . __LINE__, [
-                'backUrl' => $backUrl,
+                'orderId' => $order->getIncrementId(),
                 'gatewayId' => $gatewayId,
-                'agreementsIds' => $agreementsIds,
             ]);
 
             $params = $this->getFormRedirectFields(
@@ -1114,14 +1321,28 @@ class Payment extends AbstractMethod
 
         $this->bmLooger->info('PAYMENT:' . __LINE__, [
             'url' => $url,
-            'params' => $params,
+            'serviceId' => $params['ServiceID'] ?? null,
+            'orderId' => $params['OrderID'] ?? null,
+            'amount' => $params['Amount'] ?? null,
+            'currency' => $params['Currency'] ?? null,
+            'gatewayId' => $params['GatewayID'] ?? null,
         ]);
 
         $this->curl->post($url, $params);
         $response = $this->curl->getBody();
+        $xml = simplexml_load_string($response, SimpleXMLElement::class, LIBXML_NOCDATA | LIBXML_NONET);
 
-        $this->bmLooger->info('PAYMENT:' . __LINE__, ['response' => $response]);
-        return simplexml_load_string($response);
+        $this->bmLooger->info('PAYMENT:' . __LINE__, [
+            'orderId' => $params['OrderID'] ?? null,
+            'gatewayId' => $params['GatewayID'] ?? null,
+            'confirmation' => $xml !== false && property_exists($xml, 'confirmation')
+                ? (string) $xml->confirmation
+                : null,
+            'status' => $xml !== false && property_exists($xml, 'status')
+                ? (string) $xml->status
+                : null,
+        ]);
+        return $xml;
     }
 
     public function setCode(string $code): self
