@@ -268,6 +268,19 @@ class PlaceOrder implements PlaceOrderInterface
             }
         }
 
+        $hashSeparator = (string) $this->scopeConfig->getValue(
+            'payment/bluepayment/hash_separator',
+            ScopeInterface::SCOPE_STORE,
+            $order->getStoreId()
+        );
+        if ($hashSeparator !== '') {
+            foreach ($params as $key => $value) {
+                if (is_string($value)) {
+                    $params[$key] = str_replace($hashSeparator, '', $value);
+                }
+            }
+        }
+
         $hashArray = array_values(Payment::sortParams($params));
         $hashArray[] = $sharedKey;
 
@@ -283,18 +296,32 @@ class PlaceOrder implements PlaceOrderInterface
             ScopeInterface::SCOPE_STORE
         );
 
-        $this->logger->info('PlaceOrder:' . __LINE__, ['params' => $params]);
+        $this->logger->info('PlaceOrder:' . __LINE__, [
+            'serviceId' => $params['ServiceID'] ?? null,
+            'orderId' => $params['OrderID'] ?? null,
+            'amount' => $params['Amount'] ?? null,
+            'currency' => $params['Currency'] ?? null,
+            'gatewayId' => $gatewayId,
+        ]);
 
         $this->curl->addHeader('BmHeader', 'pay-bm-continue-transaction-url');
         $this->curl->post($urlGateway, $params);
         $response = $this->curl->getBody();
 
-        $xml = simplexml_load_string($response);
+        $xml = simplexml_load_string(
+            $response,
+            \SimpleXMLElement::class,
+            LIBXML_NOCDATA | LIBXML_NONET
+        );
 
         $redirectUrl = property_exists($xml, 'redirecturl') ? (string)$xml->redirecturl : null;
         $this->session->setAuthorizationRedirect($redirectUrl);
 
-        $this->logger->info('PlaceOrder:' . __LINE__, ['redirectUrl' => $redirectUrl]);
+        $this->logger->info('PlaceOrder:' . __LINE__, [
+            'orderId' => $params['OrderID'] ?? null,
+            'gatewayId' => $gatewayId,
+            'hasRedirectUrl' => $redirectUrl !== null,
+        ]);
 
         return [];
     }

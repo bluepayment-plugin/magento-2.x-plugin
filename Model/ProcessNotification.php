@@ -7,6 +7,7 @@ namespace BlueMedia\BluePayment\Model;
 use BlueMedia\BluePayment\Api\Data\ItnProcessRequestInterface;
 use BlueMedia\BluePayment\Api\Data\ItnProcessRequestInterfaceFactory;
 use BlueMedia\BluePayment\Api\TransactionRepositoryInterface;
+use BlueMedia\BluePayment\Exception\WebapiUnavailableException;
 use BlueMedia\BluePayment\Helper\Webapi;
 use BlueMedia\BluePayment\Logger\Logger;
 use BlueMedia\BluePayment\Model\ResourceModel\Gateway\CollectionFactory as GatewayFactory;
@@ -157,8 +158,6 @@ class ProcessNotification
             ->addFieldToFilter('gateway_id', $gatewayId)
             ->getFirstItem();
 
-        $this->saveTransactionResponse($payment);
-
         $unchangeableStatuses = $this->configProvider->getUnchangableStatuses($storeId);
         $statusSuccess = $this->configProvider->getStatusSuccessPayment($storeId);
 
@@ -180,45 +179,86 @@ class ProcessNotification
 
         $state = $this->getStateForStatus->execute($status, $defaultState);
 
+        $orders = [];
+        $expectedAmount = 0.0;
+        foreach ($this->getOrdersByOrderId($orderId) as $order) {
+            $orderPayment = $order->getId() ? $order->getPayment() : null;
+            if ($orderPayment !== null && $orderPayment->getMethod() === Payment::METHOD_CODE) {
+                $orders[] = $order;
+                $expectedAmount += (float) $order->getGrandTotal();
+            }
+        }
+
+        $matchingOrders = [];
+        foreach ($orders as $order) {
+            if ($this->isOrderMatchingNotification(
+                $order,
+                $serviceId,
+                $currency,
+                $amount,
+                $paymentStatus,
+                $expectedAmount
+            )) {
+                $matchingOrders[] = $order;
+            }
+        }
+
+        if (empty($matchingOrders)) {
+            return;
+        }
+
         $shouldUpdateOrder = $this->shouldUpdateOrder(
             $paymentStatus,
             $serviceId,
             $orderId,
             $currency,
-            $storeId
+            $storeId,
+            $remoteId,
+            $amount
         );
 
-        $orders = $this->getOrdersByOrderId($orderId);
+        $isMultishipping = count($matchingOrders) > 1
+            || strpos($orderId, Payment::QUOTE_PREFIX) === 0;
 
         $time1 = microtime(true);
         $orderPaymentState = null;
 
         $connection = $this->resourceConnection->getConnection();
 
-        foreach ($orders as $order) {
+        foreach ($matchingOrders as $order) {
+            $transactionStarted = false;
             try {
-                $orderPayment = $order->getPayment();
-
-                if ($orderPayment === null || $orderPayment->getMethod() !== Payment::METHOD_CODE) {
-                    continue;
-                }
-
                 // Lock the order row
                 $tableName = $this->resourceConnection->getTableName('sales_order');
-                $orderId = $order->getId();
+                $orderEntityId = (int) $order->getId();
 
                 $connection->beginTransaction();
+                $transactionStarted = true;
                 $select = $connection->select()
                     ->from($tableName)
-                    ->where('entity_id = ?', $orderId)
+                    ->where('entity_id = ?', $orderEntityId)
                     ->forUpdate();
                 $connection->fetchAll($select);
 
+                // Reload order and payment inside the FOR UPDATE lock to avoid acting on stale state.
+                $lockedOrder = $this->orderFactory->create()->load($orderEntityId);
+                if (!$lockedOrder->getId()) {
+                    $connection->commit();
+                    continue;
+                }
+                $lockedOrderPayment = $lockedOrder->getPayment();
+                if ($lockedOrderPayment === null) {
+                    $connection->commit();
+                    continue;
+                }
+
+                $orderAmount = $isMultishipping ? (float) $lockedOrder->getGrandTotal() : $amount;
+
                 $orderPaymentState = $this->processOrder(
-                    $orderPayment,
-                    $amount,
+                    $lockedOrderPayment,
+                    $orderAmount,
                     $shouldUpdateOrder,
-                    $order,
+                    $lockedOrder,
                     $unchangeableStatuses,
                     $statusSuccess,
                     $paymentStatus,
@@ -235,8 +275,17 @@ class ProcessNotification
                 $connection->commit();
             } catch (Exception $e) {
                 $this->logger->critical('ProcessNotification:' . __LINE__ . ' - ' . $e->getMessage());
-                $connection->rollBack();
+                if ($transactionStarted) {
+                    $connection->rollBack();
+                }
+                throw $e;
             }
+        }
+
+        // Only persist SUCCESS notifications after order matching, WebAPI verification, and order commit succeed,
+        // so rejected, failed, or unverified SUCCESS payloads cannot be selected for refunds.
+        if ($paymentStatus !== Payment::PAYMENT_STATUS_SUCCESS || $shouldUpdateOrder) {
+            $this->saveTransactionResponse($payment);
         }
 
         $time2 = microtime(true);
@@ -279,13 +328,15 @@ class ProcessNotification
         if (strpos($orderId, Payment::QUOTE_PREFIX) === 0) {
             $quoteId = substr($orderId, strlen(Payment::QUOTE_PREFIX));
 
-            /** @var DataObject|Order[] $orders */
-            $orders = $this->orderCollectionFactory->create()
+            /** @var DataObject|Order[] $ordersCollection */
+            $ordersCollection = $this->orderCollectionFactory->create()
                 ->addFieldToFilter('quote_id', $quoteId)
                 ->load();
 
+            $orders = [];
             $orderIds = [];
-            foreach ($orders as $order) {
+            foreach ($ordersCollection as $order) {
+                $orders[] = $order;
                 $orderIds[] = $order->getIncrementId();
             }
 
@@ -302,21 +353,16 @@ class ProcessNotification
     }
 
     /**
-     * For failure status, check if order has only failure statuses by API.
-     *
-     * @param string $paymentStatus
-     * @param string $serviceId
-     * @param string $orderId
-     * @param string $currency
-     * @param int $storeId
-     * @return bool
+     * Verify FAILURE and SUCCESS statuses against Autopay WebAPI before updating the order.
      */
     protected function shouldUpdateOrder(
         string $paymentStatus,
         string $serviceId,
         string $orderId,
         string $currency,
-        int $storeId
+        int $storeId,
+        ?string $remoteId = null,
+        ?float $amount = null
     ): bool {
         if ($paymentStatus === Payment::PAYMENT_STATUS_FAILURE) {
             // Double verify current order status, based on response from WebAPI.
@@ -327,7 +373,78 @@ class ProcessNotification
             }
         }
 
+        if ($paymentStatus === Payment::PAYMENT_STATUS_SUCCESS) {
+            if (!$this->hasVerifiedSuccessStatus($serviceId, $orderId, $currency, $storeId, $remoteId, $amount)) {
+                $this->logger->error('Change order to SUCCESS ignored - WebAPI verification failed');
+                return false;
+            }
+        }
+
         return true;
+    }
+
+    /**
+     * Verify via WebAPI that a matching SUCCESS transaction exists in Autopay.
+     *
+     * @throws WebapiUnavailableException When WebAPI cannot be reached or returns an invalid/unsigned response.
+     */
+    private function hasVerifiedSuccessStatus(
+        string $serviceId,
+        string $orderId,
+        string $currency,
+        int $storeId,
+        ?string $remoteId = null,
+        ?float $amount = null
+    ): bool {
+        $response = $this->fetchVerifiedTransactionStatus($serviceId, $orderId, $currency, $storeId);
+
+        $hasMatchingPending = false;
+        if (isset($response->transactions->transaction)) {
+            foreach ($response->transactions->transaction as $transaction) {
+                if ((string) $transaction->orderID !== $orderId
+                    || strtoupper((string) $transaction->currency) !== strtoupper($currency)
+                ) {
+                    continue;
+                }
+                if ($remoteId !== null && $remoteId !== '' && (string) $transaction->remoteID !== $remoteId) {
+                    continue;
+                }
+
+                $txStatus = (string) $transaction->paymentStatus;
+                if ($txStatus === Payment::PAYMENT_STATUS_PENDING) {
+                    $hasMatchingPending = true;
+                    continue;
+                }
+                if ($txStatus !== Payment::PAYMENT_STATUS_SUCCESS) {
+                    continue;
+                }
+                if ($amount !== null) {
+                    $apiAmount = (float) str_replace(',', '.', (string) $transaction->amount);
+                    if (abs(round($apiAmount, 2) - round($amount, 2)) > 0.001) {
+                        continue;
+                    }
+                }
+
+                return true;
+            }
+        }
+
+        if ($hasMatchingPending) {
+            $this->logger->warning('ProcessNotification:' . __LINE__ . ' - WebAPI still reports PENDING for SUCCESS ITN, deferring for retry', [
+                'serviceId' => $serviceId,
+                'orderId' => $orderId,
+                'remoteId' => $remoteId,
+            ]);
+            throw new WebapiUnavailableException('Autopay WebAPI still reports PENDING for SUCCESS notification.');
+        }
+
+        $this->logger->error('ProcessNotification:' . __LINE__ . ' - WebAPI did not confirm SUCCESS transaction', [
+            'serviceId' => $serviceId,
+            'orderId' => $orderId,
+            'remoteId' => $remoteId,
+        ]);
+
+        return false;
     }
 
     /**
@@ -338,6 +455,7 @@ class ProcessNotification
      * @param string $currency
      * @param int $storeId
      * @return bool
+     * @throws WebapiUnavailableException When WebAPI cannot be reached or returns an invalid/unsigned response.
      */
     private function hasOnlyFailureStatuses(
         string $serviceId,
@@ -345,27 +463,20 @@ class ProcessNotification
         string $currency,
         int $storeId
     ): bool {
-        $response = $this->webapi->transactionStatus(
-            $serviceId,
-            $orderId,
-            $currency,
-            $storeId
-        );
+        $response = $this->fetchVerifiedTransactionStatus($serviceId, $orderId, $currency, $storeId);
 
         $this->logger->info('ProcessNotification:' . __LINE__, [
             'serviceId' => $serviceId,
             'orderId' => $orderId,
             'currency' => $currency,
-            'transactions' => json_decode(json_encode($response), true),
         ]);
+
+        if (!isset($response->transactions->transaction) || count($response->transactions->transaction) === 0) {
+            return false;
+        }
 
         foreach ($response->transactions->transaction as $transaction) {
             $status = (string) $transaction->paymentStatus;
-
-            $this->logger->info('ProcessNotification:' . __LINE__, [
-                'paymentStatus' => $status,
-                'transaction' => json_decode(json_encode($transaction), true),
-            ]);
 
             if ($status !== Payment::PAYMENT_STATUS_FAILURE) {
                 $this->logger->info('Has not final status.');
@@ -375,6 +486,88 @@ class ProcessNotification
 
         $this->logger->info('Has ONLY FAILURE statuses');
         return true;
+    }
+
+    /**
+     * Fetch transactionStatus from WebAPI and verify its root serviceID, XML structure, and cryptographic signature.
+     *
+     * @throws WebapiUnavailableException
+     */
+    private function fetchVerifiedTransactionStatus(
+        string $serviceId,
+        string $orderId,
+        string $currency,
+        int $storeId
+    ): SimpleXMLElement {
+        $response = $this->webapi->transactionStatus($serviceId, $orderId, $currency, $storeId);
+        if (!$response instanceof SimpleXMLElement) {
+            $this->logger->error('ProcessNotification:' . __LINE__ . ' - transactionStatus WebAPI unavailable', [
+                'serviceId' => $serviceId,
+                'orderId' => $orderId,
+            ]);
+            throw new WebapiUnavailableException('Autopay WebAPI transactionStatus request failed.');
+        }
+
+        if (!$this->isValidTransactionStatusResponse($response, $serviceId, $currency, $storeId)) {
+            $this->logger->error('ProcessNotification:' . __LINE__ . ' - Invalid transactionStatus WebAPI signature or serviceID', [
+                'serviceId' => $serviceId,
+                'orderId' => $orderId,
+            ]);
+            throw new WebapiUnavailableException('Autopay WebAPI transactionStatus response failed verification.');
+        }
+
+        return $response;
+    }
+
+    /**
+     * Verify transactionStatus WebAPI XML response: matching serviceID and signature across all transactions.
+     */
+    private function isValidTransactionStatusResponse(
+        SimpleXMLElement $response,
+        string $expectedServiceId,
+        string $currency,
+        int $storeId
+    ): bool {
+        $sharedKey = trim($this->configProvider->getSharedKey($currency, $storeId));
+        $hashAlgorithm = trim($this->configProvider->getHashAlgorithm($storeId));
+        $hashSeparator = $this->configProvider->getHashSeparator($storeId);
+        $remoteServiceId = trim((string) $response->serviceID);
+        $remoteHash = trim((string) $response->hash);
+
+        if ($response->getName() !== 'transactionList'
+            || $sharedKey === ''
+            || $hashAlgorithm === ''
+            || $remoteHash === ''
+            || $remoteServiceId !== trim($expectedServiceId)
+        ) {
+            return false;
+        }
+
+        // Autopay transactionStatus XML returns <amount>/<currency> at the end of <transaction>,
+        // while the signature is always computed in the fixed numbered order from the specification.
+        $hashFields = [
+            'orderID',
+            'remoteID',
+            'amount',
+            'currency',
+            'gatewayID',
+            'paymentDate',
+            'paymentStatus',
+            'paymentStatusDetails',
+        ];
+        $hashValues = [$remoteServiceId];
+        if (isset($response->transactions->transaction)) {
+            foreach ($response->transactions->transaction as $tx) {
+                foreach ($hashFields as $field) {
+                    if (isset($tx->$field) && (string) $tx->$field !== '') {
+                        $hashValues[] = (string) $tx->$field;
+                    }
+                }
+            }
+        }
+        $hashValues[] = $sharedKey;
+
+        return hash_equals(hash($hashAlgorithm, implode($hashSeparator, $hashValues)), $remoteHash);
     }
 
     /**
@@ -417,6 +610,9 @@ class ProcessNotification
         $changeable = $shouldUpdateOrder;
 
         if ($changeable) {
+            if ($orderPaymentState === Payment::PAYMENT_STATUS_SUCCESS) {
+                $changeable = false;
+            }
             if (in_array($order->getStatus(), $unchangeableStatuses)) {
                 $changeable = false;
             }
@@ -469,13 +665,26 @@ class ProcessNotification
                 $remoteId
             );
         } else {
+            $webapiReason = '';
+            if (!$shouldUpdateOrder) {
+                $webapiReason = $paymentStatus === Payment::PAYMENT_STATUS_SUCCESS
+                    ? ' Status SUCCESS was not confirmed by WebAPI.'
+                    : ' Status SUCCESS/PENDING is in other transaction based on WebAPI.';
+            }
+
             $orderComment =
                 '[BM] Transaction ID: '.$remoteId
                 .' | Amount: '.$formattedAmount.' '.$currency
                 .' | Status: '.$paymentStatus.' [IGNORED]'
-                .(!$shouldUpdateOrder ? ' Status SUCCESS/PENDING is in other transaction based on WebAPI.' : '');
+                .$webapiReason;
 
-            $order->addStatusToHistory($order->getStatus(), $orderComment);
+            // Saving the order itself can change its state even when the notification is ignored.
+            $order->addCommentToStatusHistory($orderComment, $order->getStatus())
+                ->setParentId($order->getId())
+                ->setIsCustomerNotified(false)
+                ->save();
+            $this->sendConfirmationEmail->execute($order);
+            return $orderPaymentState;
         }
 
         $this->orderRepository->save($order);
@@ -516,5 +725,48 @@ class ProcessNotification
                 'transaction_id' => $remoteId,
             ]);
         }
+    }
+
+
+    /**
+     * Validate that the notification's service, currency, and (for SUCCESS) amount match the order.
+     */
+    private function isOrderMatchingNotification(
+        Order $order,
+        string $serviceId,
+        string $currency,
+        float $amount,
+        string $paymentStatus,
+        float $expectedAmount
+    ): bool {
+        $expectedCurrency = (string) $order->getOrderCurrencyCode();
+        $expectedServiceId = $this->configProvider->getServiceID($expectedCurrency, (int) $order->getStoreId());
+
+        if (strtoupper($currency) !== strtoupper($expectedCurrency)
+            || $expectedServiceId === ''
+            || $expectedServiceId !== $serviceId
+        ) {
+            $this->logger->error('ProcessNotification:' . __LINE__ . ' - ServiceID or currency mismatch', [
+                'orderId' => $order->getIncrementId(),
+                'expectedCurrency' => $expectedCurrency,
+                'receivedCurrency' => $currency,
+                'expectedServiceId' => $expectedServiceId,
+                'receivedServiceId' => $serviceId,
+            ]);
+            return false;
+        }
+
+        if ($paymentStatus === Payment::PAYMENT_STATUS_SUCCESS
+            && ($amount <= 0 || round($amount, 2) + 0.001 < round($expectedAmount, 2))
+        ) {
+            $this->logger->error('ProcessNotification:' . __LINE__ . ' - Amount mismatch', [
+                'orderId' => $order->getIncrementId(),
+                'expectedAmount' => number_format(round($expectedAmount, 2), 2, '.', ''),
+                'receivedAmount' => number_format(round($amount, 2), 2, '.', ''),
+            ]);
+            return false;
+        }
+
+        return true;
     }
 }
