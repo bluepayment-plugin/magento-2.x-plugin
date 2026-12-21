@@ -115,10 +115,17 @@ class Back extends Action
         /** @var array $params */
         $params = $this->getRequest()->getParams();
 
-        $this->logger->info('BACK:' . __LINE__, ['params' => $params]);
+        $this->logger->info('BACK:' . __LINE__, [
+            'orderId' => $params['OrderID'] ?? null,
+            'serviceId' => $params['ServiceID'] ?? null,
+        ]);
         try {
-            $orderId = $params['OrderID'];
-            $hash = $params['Hash'];
+            $orderId = $params['OrderID'] ?? '';
+            $hash = $params['Hash'] ?? null;
+            if (!is_string($orderId) || $orderId === '' || !is_string($hash)) {
+                $block->addData(['error' => true, 'message' => 'Klucz autoryzacji jest nieprawidłowy.']);
+                return $page;
+            }
             $isMultishipping = false;
 
             // Multishipping
@@ -158,13 +165,11 @@ class Back extends Action
                     $order->getStoreId()
                 );
 
-
-                $validHash = $this->helper->isValidReturnHash($serviceId, $orderId, $sharedKey, $hash);
                 $this->logger->info('BACK:' . __LINE__, [
                     'serviceId' => $serviceId,
                     'orderId' => $orderId,
                 ]);
-                if ($validHash) {
+                if ($order->getId() && $this->helper->isValidReturnHash($serviceId, $orderId, $sharedKey, $hash)) {
                     $this->logger->info('BACK:' . __LINE__ . ' Klucz autoryzacji transakcji poprawny');
                     $status = $this->getBluePaymentState($payment);
 

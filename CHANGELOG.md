@@ -1,3 +1,7 @@
+## Wersja 2.33.1-p5
+- Wzmocniliśmy walidację powiadomień ITN/recurring oraz weryfikację statusów transakcji przez WebAPI.
+- Ograniczyliśmy zakres danych zapisywanych w logach modułu oraz poprawiliśmy obsługę wielowalutowości i multishippingu.
+
 ## Wersja 2.33.1-p4
 - Poprawiliśmy zapis i synchronizację zwrotów.
 

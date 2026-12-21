@@ -130,35 +130,48 @@ class ContinuePayment extends Action
         try {
             $payment = $this->paymentFactory->create();
 
-            $orderId = $this->getRequest()->getParam('order_id', 0);
+            $orderId = $this->getRequest()->getParam('order_id');
             $hash = $this->getRequest()->getParam('hash');
 
-            $order = $this->orderFactory->create()->loadByIncrementId($orderId);
-            $orderPayment = $order->getPayment();
-
-            if ($this->configProvider->isUseBaseCurrency((int) $order->getStoreId())) {
-                $currency = $order->getBaseCurrencyCode();
-            } else {
-                $currency = $order->getOrderCurrencyCode();
+            if (!is_string($orderId) || trim($orderId) === '' || !is_string($hash) || trim($hash) === '') {
+                $this->messageManager->addErrorMessage(__('Invalid hash for order.'));
+                return $this->_redirect('/');
             }
 
-            $serviceId = $this->scopeConfig->getValue(
-                'payment/bluepayment/' . $currency . '/service_id',
-                ScopeInterface::SCOPE_STORE,
-                $order->getStoreId()
-            );
-            $sharedKey = $this->scopeConfig->getValue(
-                'payment/bluepayment/' . $currency . '/shared_key',
-                ScopeInterface::SCOPE_STORE,
-                $order->getStoreId()
-            );
+            $order = $this->orderFactory->create()->loadByIncrementId($orderId);
+            if (!$order->getId()) {
+                $this->messageManager->addErrorMessage(__('Invalid hash for order.'));
+                return $this->_redirect('/');
+            }
 
-            $validHash = $this->helper->isValidReturnHash($serviceId, $order->getIncrementId(), $sharedKey, $hash);
+            $storeId = (int) $order->getStoreId();
+            $currency = $this->configProvider->isUseBaseCurrency($storeId)
+                ? (string) $order->getBaseCurrencyCode()
+                : (string) $order->getOrderCurrencyCode();
+            $serviceId = $this->configProvider->getServiceID($currency, $storeId);
+            $sharedKey = $this->configProvider->getSharedKey($currency, $storeId);
+            $hashLocal = $this->helper->generateContinuationHash($order, $serviceId, $sharedKey);
+
+            $validHash = $hashLocal !== null && hash_equals($hashLocal, $hash);
+            if (!$validHash) {
+                // Accept legacy continuation hashes from previously emailed links during transition.
+                $legacyPaymentHash = $this->helper->generateLegacyContinuationHash($order, $serviceId, $sharedKey);
+                $validHash = $legacyPaymentHash !== null && hash_equals($legacyPaymentHash, $hash);
+            }
+            if (!$validHash && $currency !== $order->getOrderCurrencyCode()) {
+                // Previously emailed links used order-currency credentials.
+                $orderCurrency = (string) $order->getOrderCurrencyCode();
+                $legacyOrderCurrencyHash = $this->helper->generateLegacyContinuationHash(
+                    $order,
+                    $this->configProvider->getServiceID($orderCurrency, $storeId),
+                    $this->configProvider->getSharedKey($orderCurrency, $storeId)
+                );
+                $validHash = $legacyOrderCurrencyHash !== null && hash_equals($legacyOrderCurrencyHash, $hash);
+            }
 
             $this->logger->info('CONTINUE: ' . __LINE__, [
                 'serviceId' => $serviceId,
                 'orderId' => $order->getIncrementId(),
-                'hash' => $hash,
             ]);
 
             if (!$validHash) {
@@ -173,20 +186,22 @@ class ContinuePayment extends Action
                 return $this->_redirect('/');
             }
 
+            $orderPayment = $order->getPayment();
             $existingUrl = (string) $orderPayment->getAdditionalInformation('bluepayment_redirect_url');
             if ($existingUrl) {
                 // Already generated
                 return $this->_redirect($existingUrl);
             }
 
-            $backUrl = $payment->getAdditionalInformation('back_url');
-            $this->logger->info('CONTINUE: ' . __LINE__, [
-                'orderId' => $orderId,
-                'backUrl' => $backUrl,
-            ]);
             $params = $payment->getFormRedirectFields($order);
 
-            $this->logger->info('CONTINUE: ' . __LINE__, $params);
+            $this->logger->info('CONTINUE: ' . __LINE__, [
+                'serviceId' => $params['ServiceID'] ?? $serviceId,
+                'orderId' => $order->getIncrementId(),
+                'amount' => $params['Amount'] ?? null,
+                'currency' => $params['Currency'] ?? null,
+                'gatewayId' => $params['GatewayID'] ?? null,
+            ]);
             $returnUrl = $payment->createPaymentLink($order, $params);
 
             return $this->_redirect($returnUrl);
