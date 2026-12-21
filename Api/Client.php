@@ -46,7 +46,11 @@ class Client implements ClientInterface
             throw new ResponseException();
         }
 
-        return simplexml_load_string($response);
+        return simplexml_load_string(
+            $response,
+            SimpleXMLElement::class,
+            LIBXML_NOCDATA | LIBXML_NONET
+        );
     }
 
     /**
