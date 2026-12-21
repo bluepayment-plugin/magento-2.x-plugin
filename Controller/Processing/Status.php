@@ -2,6 +2,7 @@
 
 namespace BlueMedia\BluePayment\Controller\Processing;
 
+use BlueMedia\BluePayment\Exception\WebapiUnavailableException;
 use BlueMedia\BluePayment\Logger\Logger;
 use BlueMedia\BluePayment\Model\Payment;
 use BlueMedia\BluePayment\Model\PaymentFactory;
@@ -69,39 +70,111 @@ class Status extends Action
         $payment = $this->paymentFactory->create();
 
         try {
-            $params = $this->getRequest()->getParams();
-            $this->logger->info('STATUS:' . __LINE__, ['params' => $params]);
+            /** @var Http $request */
+            $request = $this->getRequest();
+            if (!$request->isPost()) {
+                $result->setContents('Error');
+                return $result;
+            }
+
+            $params = method_exists($request, 'getPostValue')
+                ? (array) $request->getPostValue()
+                : $request->getParams();
+            $this->logger->info('STATUS:' . __LINE__, [
+                'type' => array_key_exists('transactions', $params)
+                    ? 'transactions'
+                    : (array_key_exists('recurring', $params) ? 'recurring' : 'unknown'),
+            ]);
 
             if (array_key_exists('transactions', $params)) {
-                $paramTransactions  = str_replace(' ', '+', $params['transactions']);
-                $base64transactions = base64_decode($paramTransactions);
-                $simpleXml          = simplexml_load_string($base64transactions);
-                $this->logger->info('STATUS:' . __LINE__, ['simpleXmlTransactions' => json_encode($simpleXml)]);
-
-                $xml = ($simpleXml) ? $payment->processStatusPayment($simpleXml) : '';
+                $simpleXml = $this->decodeAndParseXml($params['transactions']);
+                if ($simpleXml !== null) {
+                    $transaction = $simpleXml->transactions->transaction ?? null;
+                    $this->logger->info('STATUS:' . __LINE__, [
+                        'serviceId' => isset($simpleXml->serviceID) ? (string) $simpleXml->serviceID : null,
+                        'orderId' => $transaction && isset($transaction->orderID) ? (string) $transaction->orderID : null,
+                        'remoteId' => $transaction && isset($transaction->remoteID) ? (string) $transaction->remoteID : null,
+                        'amount' => $transaction && isset($transaction->amount) ? (string) $transaction->amount : null,
+                        'currency' => $transaction && isset($transaction->currency) ? (string) $transaction->currency : null,
+                        'gatewayId' => $transaction && isset($transaction->gatewayID) ? (string) $transaction->gatewayID : null,
+                        'paymentStatus' => $transaction && isset($transaction->paymentStatus) ? (string) $transaction->paymentStatus : null,
+                        'paymentStatusDetails' => $transaction && isset($transaction->paymentStatusDetails) ? (string) $transaction->paymentStatusDetails : null,
+                    ]);
+                    $xml = $payment->processStatusPayment($simpleXml);
+                } else {
+                    $xml = '';
+                }
 
                 $result->setHeader('Content-Type', 'text/xml');
-                $result->setContents($xml);
+                $result->setContents(is_string($xml) ? $xml : '');
                 return $result;
             }
 
             if (array_key_exists('recurring', $params)) {
-                $paramRecurring = str_replace(' ', '+', $params['recurring']);
-                $base64recurring = base64_decode($paramRecurring);
-                $simpleXml = simplexml_load_string($base64recurring);
-                $this->logger->info('STATUS:' . __LINE__, ['simpleXmlRecurring' => json_encode($simpleXml)]);
-
-                $xml = $simpleXml ? $payment->processRecurring($simpleXml) : '';
+                $simpleXml = $this->decodeAndParseXml($params['recurring']);
+                if ($simpleXml !== null) {
+                    $this->logger->info('STATUS:' . __LINE__, [
+                        'type' => $simpleXml->getName(),
+                        'serviceId' => isset($simpleXml->serviceID) ? (string) $simpleXml->serviceID : null,
+                        'orderId' => isset($simpleXml->transaction->orderID) ? (string) $simpleXml->transaction->orderID : null,
+                    ]);
+                    $xml = $payment->processRecurring($simpleXml);
+                } else {
+                    $xml = '';
+                }
 
                 $result->setHeader('Content-Type', 'text/xml');
-                $result->setContents($xml);
+                $result->setContents(is_string($xml) ? $xml : '');
                 return $result;
             }
+        } catch (WebapiUnavailableException $e) {
+            $this->logger->error('[Status] Temporary WebAPI verification failure: ' . $e->getMessage());
+            $result->setHttpResponseCode(503);
+            $result->setHeader('Content-Type', 'text/xml');
+            $result->setContents($e->getConfirmationXml());
+            return $result;
         } catch (Exception $e) {
-            $this->logger->critical('BlueMedia: ' . $e->getMessage());
+            $this->logger->critical('[Status] Error processing Notification: ' . $e->getMessage());
         }
 
         $result->setContents('Error');
         return $result;
+    }
+
+    /**
+     * Decode base64 ITN payload and parse XML safely with CDATA merged into text nodes.
+     *
+     * @param mixed $encodedPayload
+     * @return \SimpleXMLElement|null
+     */
+    private function decodeAndParseXml($encodedPayload): ?\SimpleXMLElement
+    {
+        if (!is_string($encodedPayload) || trim($encodedPayload) === '') {
+            return null;
+        }
+
+        $normalized = str_replace(' ', '+', $encodedPayload);
+        $decoded = base64_decode($normalized, true);
+        if ($decoded === false || trim($decoded) === '') {
+            return null;
+        }
+
+        if (preg_match('/<!(?:DOCTYPE|ENTITY)\b/i', $decoded) === 1 || stripos($decoded, '<![CDATA[') !== false) {
+            return null;
+        }
+
+        $previousLibxmlErrors = libxml_use_internal_errors(true);
+        try {
+            $simpleXml = simplexml_load_string(
+                $decoded,
+                \SimpleXMLElement::class,
+                LIBXML_NOCDATA | LIBXML_NONET
+            );
+            libxml_clear_errors();
+        } finally {
+            libxml_use_internal_errors($previousLibxmlErrors);
+        }
+
+        return $simpleXml instanceof \SimpleXMLElement ? $simpleXml : null;
     }
 }

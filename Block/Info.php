@@ -158,36 +158,40 @@ class Info extends \Magento\Payment\Block\Info
             return false;
         }
 
-        return $this->generateLink($order);
+        return $this->generateLink($order) ?? false;
     }
 
     /**
      * Generate link to continuation
      *
      * @param Order $order
-     * @return string
+     * @return string|null
      */
-    private function generateLink(Order $order): string
+    private function generateLink(Order $order): ?string
     {
         $this->url->setScope($order->getStore());
 
-        $currency = strtolower($order->getOrderCurrencyCode());
-        $serviceId = $this->_scopeConfig->getValue(
+        $useBaseCurrency = (bool) $this->_scopeConfig->getValue(
+            'payment/bluepayment/use_base_currency',
+            ScopeInterface::SCOPE_STORE,
+            $order->getStoreId()
+        );
+        $currency = strtolower((string) ($useBaseCurrency ? $order->getBaseCurrencyCode() : $order->getOrderCurrencyCode()));
+        $serviceId = (string) $this->_scopeConfig->getValue(
             'payment/bluepayment/' . $currency . '/service_id',
             ScopeInterface::SCOPE_STORE,
             $order->getStoreId()
         );
-        $sharedKey = $this->_scopeConfig->getValue(
+        $sharedKey = (string) $this->_scopeConfig->getValue(
             'payment/bluepayment/' . $currency . '/shared_key',
             ScopeInterface::SCOPE_STORE,
             $order->getStoreId()
         );
 
-        $hash = $this->helper->generateAndReturnHash([
-            $serviceId,
-            $order->getIncrementId(),
-            $sharedKey
-        ]);
+        $hash = $this->helper->generateContinuationHash($order, $serviceId, $sharedKey);
+        if ($hash === null) {
+            return null;
+        }
 
         return $this->url->getUrl('bluepayment/processing/continuepayment', [
             '_secure' => true,

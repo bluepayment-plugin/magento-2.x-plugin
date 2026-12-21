@@ -6,6 +6,7 @@ use BlueMedia\BluePayment\Api\TransactionRepositoryInterface;
 use BlueMedia\BluePayment\Block\Form;
 use BlueMedia\BluePayment\Block\Info;
 use BlueMedia\BluePayment\Exception\EmptyRemoteIdException;
+use BlueMedia\BluePayment\Exception\WebapiUnavailableException;
 use BlueMedia\BluePayment\Helper\Data;
 use BlueMedia\BluePayment\Helper\Gateways;
 use BlueMedia\BluePayment\Helper\Refunds;
@@ -16,6 +17,7 @@ use BlueMedia\BluePayment\Model\ResourceModel\Card\CollectionFactory as CardColl
 use BlueMedia\BluePayment\Model\ResourceModel\Gateway\CollectionFactory as GatewayFactory;
 use DateTimeZone;
 use DOMDocument;
+use DOMElement;
 use DOMException;
 use Exception;
 use Magento\Framework\Api\AttributeValueFactory;
@@ -513,6 +515,15 @@ class Payment extends AbstractMethod
             }
         }
 
+        $hashSeparator = (string) $this->configProvider->getHashSeparator((int) $order->getStoreId());
+        if ($hashSeparator !== '') {
+            foreach ($params as $key => $value) {
+                if (is_string($value)) {
+                    $params[$key] = str_replace($hashSeparator, '', $value);
+                }
+            }
+        }
+
         $hashArray = array_values(self::sortParams($params));
         $hashArray[] = $sharedKey;
 
@@ -571,6 +582,11 @@ class Payment extends AbstractMethod
      */
     public function processStatusPayment(SimpleXMLElement $response)
     {
+        if ($response->getName() !== 'transactionList') {
+            $this->bmLooger->error('PAYMENT: ' . __LINE__ . ' - Invalid ITN root element');
+            return false;
+        }
+
         $serviceId = (string) $response->serviceID;
         $storeAndCurrency = $this->getStoreByServiceId->execute($serviceId);
 
@@ -601,6 +617,11 @@ class Payment extends AbstractMethod
      */
     public function processRecurring(SimpleXMLElement $response)
     {
+        if (!in_array($response->getName(), ['recurringActivation', 'recurringDeactivation'], true)) {
+            $this->bmLooger->error('PAYMENT: ' . __LINE__ . ' - Invalid recurring root element');
+            return false;
+        }
+
         $serviceId = (string) $response->serviceID;
         $storeAndCurrency = $this->getStoreByServiceId->execute($serviceId);
 
@@ -618,9 +639,9 @@ class Payment extends AbstractMethod
             if ($this->validAllTransaction($response, $store, $currency)) {
                 switch ($response->getName()) {
                     case 'recurringActivation':
-                        return $this->saveCardData($response, $store);
+                        return $this->saveCardData($response, $store, $currency);
                     case 'recurringDeactivation':
-                        return $this->deleteCardData($response, $store);
+                        return $this->deleteCardData($response, $store, $currency);
                     default:
                         break;
                 }
@@ -639,55 +660,75 @@ class Payment extends AbstractMethod
     /**
      * @param SimpleXMLElement $data
      * @param StoreInterface $store
+     * @param string $currency
      * @return string
      * @throws AlreadyExistsException
      * @throws DOMException
      */
-    private function saveCardData(SimpleXMLElement $data, StoreInterface $store): string
-    {
-        $orderId = $data->transaction->orderID;
+    private function saveCardData(
+        SimpleXMLElement $data,
+        StoreInterface $store,
+        string $currency = 'PLN'
+    ): string {
+        $clientHash = trim((string) $data->recurringData->clientHash);
+        if (!$this->isValidClientHash($clientHash)) {
+            return '';
+        }
 
+        $orderId = (string) $data->transaction->orderID;
         $order = $this->orderFactory->create()->loadByIncrementId($orderId);
+        if (!$order->getId()) {
+            return '';
+        }
+
         $customerId = $order->getCustomerId();
-
         $status = self::TRANSACTION_NOTCONFIRMED;
-        $clientHash = (string)$data->recurringData->clientHash;
 
-        if ($customerId) {
+        if ($customerId && isset($data->cardData) && isset($data->cardData->index)) {
             $cardData = $data->cardData;
 
             $cardCollection = $this->cardCollectionFactory->create();
-            $card = $cardCollection->getItemByColumnValue('card_index', (int)$cardData->index);
+            $card = $cardCollection
+                ->addFieldToFilter('card_index', (int) $cardData->index)
+                ->addFieldToFilter('customer_id', (int) $customerId)
+                ->getFirstItem();
 
-            if ($card === null) {
+            if (!$card || !$card->getId()) {
                 $card = $this->cardFactory->create();
-                $card->setData('card_index', (int)$cardData->index);
+                $card->setData('card_index', (int) $cardData->index);
             }
 
-            $card->setData('customer_id', $customerId);
-            $card->setData('validity_year', $cardData->validityYear);
-            $card->setData('validity_month', $cardData->validityMonth);
-            $card->setData('issuer', $cardData->issuer);
-            $card->setData('mask', $cardData->mask);
+            $card->setData('customer_id', (int) $customerId);
+            $card->setData('validity_year', (string) $cardData->validityYear);
+            $card->setData('validity_month', (string) $cardData->validityMonth);
+            $card->setData('issuer', (string) $cardData->issuer);
+            $card->setData('mask', (string) $cardData->mask);
             $card->setData('client_hash', $clientHash);
 
             $this->cardResource->save($card);
             $status = self::TRANSACTION_CONFIRMED;
         }
 
-        return $this->recurringResponse($clientHash, $status, $store);
+        return $this->recurringResponse($clientHash, $status, $store, $currency);
     }
 
     /**
      * @param SimpleXMLElement $data
      * @param StoreInterface $store
+     * @param string $currency
      *
      * @return string
      * @throws DOMException
      */
-    private function deleteCardData(SimpleXMLElement $data, StoreInterface $store): string
-    {
-        $clientHash = (string)$data->recurringData->clientHash;
+    private function deleteCardData(
+        SimpleXMLElement $data,
+        StoreInterface $store,
+        string $currency = 'PLN'
+    ): string {
+        $clientHash = trim((string) $data->recurringData->clientHash);
+        if (!$this->isValidClientHash($clientHash)) {
+            return '';
+        }
 
         /** @var CardResource\Collection $cardCollection */
         $cardCollection = $this->cardCollectionFactory->create();
@@ -695,11 +736,13 @@ class Payment extends AbstractMethod
         /** @var Card $card */
         $card = $cardCollection->getItemByColumnValue('client_hash', $clientHash);
 
-        if ($card !== null) {
-            $this->cardResource->delete($card);
+        if ($card === null || !$card->getId()) {
+            return '';
         }
 
-        return $this->recurringResponse($clientHash, self::TRANSACTION_CONFIRMED, $store);
+        $this->cardResource->delete($card);
+
+        return $this->recurringResponse($clientHash, self::TRANSACTION_CONFIRMED, $store, $currency);
     }
 
     /**
@@ -715,10 +758,8 @@ class Payment extends AbstractMethod
     {
         if ($currency === null) {
             if (property_exists($response, 'transactions')) {
-                // If we have transactions element
-                $currency = $response->transactions->transaction->currency;
+                $currency = (string) $response->transactions->transaction->currency;
             } else {
-                // Otherwise - find correct currency
                 $currencies = Gateways::$currencies;
 
                 foreach ($currencies as $c) {
@@ -732,6 +773,10 @@ class Payment extends AbstractMethod
                     }
                 }
             }
+        }
+
+        if (!is_string($currency) || trim($currency) === '') {
+            return false;
         }
 
         $serviceId      = $this->_scopeConfig->getValue(
@@ -759,24 +804,35 @@ class Payment extends AbstractMethod
             $store
         );
 
-        $remoteServiceId = (string) $response->serviceID;
+        if (!is_string($hashAlgorithm) || trim($hashAlgorithm) === '') {
+            return false;
+        }
+
+        $remoteServiceId = trim((string) $response->serviceID);
         $this->bmLooger->info('PAYMENT:' . __LINE__, [
             'local_service_id' => $serviceId,
             'remote_service_id' => $remoteServiceId,
         ]);
 
-        if ($serviceId != $remoteServiceId) {
+        if (trim((string) $serviceId) !== $remoteServiceId) {
             return false;
         }
 
-        $this->checkHashArray = [];
-        $remoteHash = (string)$response->hash;
-        $response->hash = '';
+        $remoteHash = trim((string) $response->hash);
+        if ($remoteHash === ''
+            || !empty($response->getDocNamespaces(true))
+            || !empty($response->getNamespaces(true))
+        ) {
+            return false;
+        }
 
-        $this->checkInList($response);
-        $this->checkHashArray[] = $sharedKey;
+        $hashValues = $this->extractStrictHashValues($response, (string) $hashSeparator);
+        if (empty($hashValues)) {
+            return false;
+        }
 
-        $localHash = hash($hashAlgorithm, implode($hashSeparator, $this->checkHashArray));
+        $hashValues[] = $sharedKey;
+        $localHash = hash($hashAlgorithm, implode((string) $hashSeparator, $hashValues));
 
         $this->bmLooger->info('PAYMENT:' . __LINE__, [
             'serviceId' => $serviceId,
@@ -794,6 +850,7 @@ class Payment extends AbstractMethod
      *
      * @return string
      * @throws DOMException
+     * @throws WebapiUnavailableException
      */
     protected function updateStatusTransactionAndOrder(
         SimpleXMLElement $payment,
@@ -806,7 +863,7 @@ class Payment extends AbstractMethod
         $orderId = (string) $payment->orderID;
         $gatewayId = (int) $payment->gatewayID;
         $currency = (string) $payment->currency;
-        $amount = (float) str_replace(',', '.', $payment->amount);
+        $amount = (float) str_replace(',', '.', (string) $payment->amount);
 
         $this->bmLooger->info('PAYMENT:' . __LINE__, [
             'remoteId' => $remoteId,
@@ -819,14 +876,12 @@ class Payment extends AbstractMethod
             ->addFieldToFilter('gateway_id', $gatewayId)
             ->getFirstItem();
 
-        $this->saveTransactionResponse($payment);
-
         $unchangeableStatuses = $this->configProvider->getUnchangableStatuses($store);
         $statusSuccess = $this->configProvider->getStatusSuccessPayment($store);
 
         switch ($paymentStatus) {
             case self::PAYMENT_STATUS_SUCCESS:
-                $status = $this->configProvider->getStatusSuccessPayment($store);
+                $status = $statusSuccess;
                 $state = Order::STATE_PROCESSING;
                 break;
             case self::PAYMENT_STATUS_FAILURE:
@@ -842,36 +897,73 @@ class Payment extends AbstractMethod
 
         $state = $this->getStateForStatus->execute($status, $state);
 
-        $updateOrders = true;
-        if ($paymentStatus === self::PAYMENT_STATUS_FAILURE) {
-            // Double verify current order status, based on response from WebAPI.
-            if (! $this->hasOnlyFailureStatuses($serviceId, $orderId, $currency, $store)) {
-                // Order has one success transaction - do not change status to failure
-                $updateOrders = false;
-                $this->bmLooger->info('Change order ignored');
+        $orders = [];
+        $expectedAmount = 0.0;
+        foreach ($this->getOrdersByOrderId($orderId) as $order) {
+            $orderPayment = $order->getId() ? $order->getPayment() : null;
+            if ($orderPayment !== null && $orderPayment->getMethod() === self::METHOD_CODE) {
+                $orders[] = $order;
+                $expectedAmount += (float) $order->getGrandTotal();
             }
         }
 
-        $orders = $this->getOrdersByOrderId($orderId);
+        $matchingOrders = [];
+        foreach ($orders as $order) {
+            if ($this->isOrderMatchingNotification(
+                $order,
+                $serviceId,
+                $currency,
+                $amount,
+                $paymentStatus,
+                $expectedAmount
+            )) {
+                $matchingOrders[] = $order;
+            }
+        }
+
+        if (empty($matchingOrders)) {
+            return $this->returnConfirmation($orderId, $currency, self::TRANSACTION_CONFIRMED, $store);
+        }
+
+        try {
+            $updateOrders = $this->shouldUpdateOrder(
+                $paymentStatus,
+                $serviceId,
+                $orderId,
+                $currency,
+                $store,
+                $remoteId,
+                $amount
+            );
+        } catch (WebapiUnavailableException $e) {
+            $notConfirmedXml = $this->returnConfirmation($orderId, $currency, self::TRANSACTION_NOTCONFIRMED, $store);
+            throw new WebapiUnavailableException($e->getMessage(), $notConfirmedXml, $e);
+        }
+
+        $isMultishipping = count($matchingOrders) > 1
+            || strpos($orderId, self::QUOTE_PREFIX) === 0;
 
         $time1 = microtime(true);
         $orderPaymentState = null;
-        $confirmed = true;
 
-        foreach ($orders as $order) {
+        foreach ($matchingOrders as $order) {
             $orderPayment = $order->getPayment();
-
-            if ($orderPayment === null || $orderPayment->getMethod() !== self::METHOD_CODE) {
+            if ($orderPayment === null) {
                 continue;
             }
 
+            $orderAmount = $isMultishipping ? (float) $order->getGrandTotal() : $amount;
+
             /** @var string $orderPaymentState */
             $orderPaymentState = $orderPayment->getAdditionalInformation('bluepayment_state');
-            $formattedAmount = number_format(round($amount, 2), 2, '.', '');
+            $formattedAmount = number_format(round($orderAmount, 2), 2, '.', '');
 
             $changeable = $updateOrders;
 
             if ($changeable) {
+                if ($orderPaymentState === self::PAYMENT_STATUS_SUCCESS) {
+                    $changeable = false;
+                }
                 if (in_array($order->getStatus(), $unchangeableStatuses)) {
                     $changeable = false;
                 }
@@ -912,12 +1004,13 @@ class Payment extends AbstractMethod
                         case self::PAYMENT_STATUS_SUCCESS:
                             $eventToCall = 'bluemedia_payment_success';
 
+                            $captureAmount = $orderAmount;
                             if ($order->getBaseCurrencyCode() !== $currency) {
                                 $rate = $order->getBaseToOrderRate();
-                                $amount = $amount / $rate;
+                                $captureAmount = $captureAmount / $rate;
                             }
 
-                            $orderPayment->registerCaptureNotification($amount, true);
+                            $orderPayment->registerCaptureNotification($captureAmount, true);
                             $orderPayment->setIsTransactionApproved(true);
                             $orderPayment->setIsTransactionClosed(true);
                             break;
@@ -926,7 +1019,6 @@ class Payment extends AbstractMethod
                     }
 
                     if ($eventToCall) {
-                        // Dispatch event
                         $this->_eventManager->dispatch($eventToCall, [
                             'order' => $order,
                             'payment' => $payment,
@@ -938,7 +1030,7 @@ class Payment extends AbstractMethod
                         '[BM] Transaction ID: ' . $remoteId
                         . ' | Amount: ' . $formattedAmount . ' ' . $currency
                         . ' | Status: ' . $paymentStatus . ' [IGNORED]'
-                        . (!$updateOrders ? ' Status SUCCESS is in other transaction based on WebAPI.' : '');
+                        . (!$updateOrders ? ' Status SUCCESS/PENDING verification mismatch based on WebAPI.' : '');
 
                     $order->addStatusToHistory($order->getStatus(), $orderComment);
                 }
@@ -947,8 +1039,13 @@ class Payment extends AbstractMethod
                 $this->sendConfirmationEmail->execute($order);
             } catch (Exception $e) {
                 $this->bmLooger->critical($e);
-                $confirmed = false;
+                $notConfirmedXml = $this->returnConfirmation($orderId, $currency, self::TRANSACTION_NOTCONFIRMED, $store);
+                throw new WebapiUnavailableException('ITN processing failed: ' . $e->getMessage(), $notConfirmedXml, $e);
             }
+        }
+
+        if ($paymentStatus !== self::PAYMENT_STATUS_SUCCESS || $updateOrders) {
+            $this->saveTransactionResponse($payment);
         }
 
         $time2 = microtime(true);
@@ -963,25 +1060,166 @@ class Payment extends AbstractMethod
         return $this->returnConfirmation(
             $orderId,
             $currency,
-            $confirmed ? self::TRANSACTION_CONFIRMED : self::TRANSACTION_NOTCONFIRMED,
+            self::TRANSACTION_CONFIRMED,
             $store
         );
     }
 
     /**
-     * @param  array|object  $list
+     * Validate notification XML tree (S1), core structure/formats (S2), and forbid hash separator (S3).
      *
-     * @return void
+     * @return string[]|null
      */
-    private function checkInList($list)
+    private function extractStrictHashValues(SimpleXMLElement $response, string $hashSeparator): ?array
     {
-        foreach ((array)$list as $row) {
-            if (is_object($row)) {
-                $this->checkInList($row);
-            } else {
-                $this->checkHashArray[] = $row;
+        $root = dom_import_simplexml($response);
+        if (!$root instanceof DOMElement) {
+            return null;
+        }
+
+        $rootName = $root->nodeName;
+        if ($rootName === 'transactionList') {
+            $txs = isset($response->transactions) ? $response->transactions->children() : null;
+            if ($txs === null || count($txs) !== 1 || $txs[0]->getName() !== 'transaction'
+                || !$this->isValidTransactionNode($txs[0])
+            ) {
+                return null;
+            }
+        } elseif ($rootName === 'recurringActivation') {
+            if (!isset($response->transaction, $response->recurringData->clientHash)
+                || !$this->isValidTransactionNode($response->transaction)
+                || !$this->isValidClientHash(trim((string) $response->recurringData->clientHash))
+            ) {
+                return null;
+            }
+            if (isset($response->cardData->index) && trim((string) $response->cardData->index) !== ''
+                && preg_match('/^\d+$/', trim((string) $response->cardData->index)) !== 1
+            ) {
+                return null;
+            }
+        } elseif ($rootName === 'recurringDeactivation') {
+            if (!isset($response->recurringData->clientHash)
+                || !$this->isValidClientHash(trim((string) $response->recurringData->clientHash))
+            ) {
+                return null;
+            }
+        } else {
+            return null;
+        }
+
+        $values = [];
+        $hashCount = 0;
+        if (!$this->collectSimpleXmlLeaves($root, $values, $hashSeparator, true, $hashCount) || $hashCount !== 1) {
+            return null;
+        }
+
+        return $values;
+    }
+
+    /**
+     * DOM walker replacing checkInList(): rejects attributes, comments, CDATA, PIs, mixed content,
+     * duplicate sibling tags, and hash separator inside values.
+     *
+     * @param string[] $values
+     */
+    private function collectSimpleXmlLeaves(
+        DOMElement $element,
+        array &$values,
+        string $hashSeparator,
+        bool $isRoot,
+        int &$hashCount
+    ): bool {
+        if ($element->hasAttributes()) {
+            return false;
+        }
+
+        $childElements = [];
+        foreach ($element->childNodes as $child) {
+            if ($child->nodeType === XML_ELEMENT_NODE && $child instanceof DOMElement) {
+                $childElements[] = $child;
+            } elseif ($child->nodeType !== XML_TEXT_NODE) {
+                return false;
             }
         }
+
+        if (!empty($childElements)) {
+            foreach ($element->childNodes as $child) {
+                if (!$child instanceof DOMElement && trim($child->nodeValue ?? '') !== '') {
+                    return false;
+                }
+            }
+
+            $seen = [];
+            $allowDuplicates = ($element->nodeName === 'verificationStatusReasons');
+            foreach ($childElements as $child) {
+                if (!$allowDuplicates && isset($seen[$child->nodeName])) {
+                    return false;
+                }
+                $seen[$child->nodeName] = true;
+
+                if ($isRoot && $child->nodeName === 'hash') {
+                    $hashCount++;
+                    foreach ($child->childNodes as $hc) {
+                        if ($hc->nodeType !== XML_TEXT_NODE) {
+                            return false;
+                        }
+                    }
+                    if ($child->hasAttributes()
+                        || trim($child->textContent) === ''
+                        || ($hashSeparator !== '' && strpos($child->textContent, $hashSeparator) !== false)
+                    ) {
+                        return false;
+                    }
+                    continue;
+                }
+
+                if (!$this->collectSimpleXmlLeaves($child, $values, $hashSeparator, false, $hashCount)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        $value = $element->textContent;
+        if ($hashSeparator !== '' && strpos($value, $hashSeparator) !== false) {
+            return false;
+        }
+        if ($value !== '') {
+            $values[] = $value;
+        }
+
+        return true;
+    }
+
+    /**
+     * Ensure <transaction> starts with (orderID, remoteID, amount, currency) and valid core formats (M2-16).
+     */
+    private function isValidTransactionNode(SimpleXMLElement $tx): bool
+    {
+        $names = [];
+        foreach ($tx->children() as $child) {
+            $names[] = $child->getName();
+        }
+        if (array_slice($names, 0, 4) !== ['orderID', 'remoteID', 'amount', 'currency']) {
+            return false;
+        }
+
+        return preg_match('/^[A-Za-z0-9_-]{1,64}$/', trim((string) $tx->orderID)) === 1
+            && preg_match('/^[A-Za-z0-9_-]{1,64}$/', trim((string) $tx->remoteID)) === 1
+            && preg_match('/^\d+\.\d{2}$/', trim((string) $tx->amount)) === 1
+            && preg_match('/^[A-Z]{3}$/', trim((string) $tx->currency)) === 1
+            && preg_match('/^(?:\d{14}|\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$/', trim((string) $tx->paymentDate)) === 1
+            && in_array(trim((string) $tx->paymentStatus), [
+                self::PAYMENT_STATUS_PENDING,
+                self::PAYMENT_STATUS_SUCCESS,
+                self::PAYMENT_STATUS_FAILURE,
+            ], true);
+    }
+
+    private function isValidClientHash(string $clientHash): bool
+    {
+        return preg_match('/^[A-Za-z0-9_-]{1,64}$/', $clientHash) === 1;
     }
 
     /**
@@ -1012,7 +1250,7 @@ class Payment extends AbstractMethod
             $store
         );
         $hashData = [$serviceId, $orderId, $confirmation, $sharedKey];
-        $hashConfirmation = $this->helper->generateAndReturnHash($hashData);
+        $hashConfirmation = $this->helper->generateAndReturnHash($hashData, (int) $store->getId());
 
         $dom = new DOMDocument('1.0', 'UTF-8');
 
@@ -1051,20 +1289,28 @@ class Payment extends AbstractMethod
      * @return string
      * @throws DOMException
      */
-    private function recurringResponse(string $clientHash, string $status, StoreInterface $store): string
-    {
+    private function recurringResponse(
+        string $clientHash,
+        string $status,
+        StoreInterface $store,
+        string $currency = 'PLN'
+    ): string {
+        if (!$this->isValidClientHash($clientHash)) {
+            return '';
+        }
+
         $serviceId        = $this->_scopeConfig->getValue(
-            'payment/bluepayment/pln/service_id',
+            'payment/bluepayment/' . strtolower($currency) . '/service_id',
             ScopeInterface::SCOPE_STORE,
             $store
         );
         $sharedKey        = $this->_scopeConfig->getValue(
-            'payment/bluepayment/pln/shared_key',
+            'payment/bluepayment/' . strtolower($currency) . '/shared_key',
             ScopeInterface::SCOPE_STORE,
             $store
         );
         $hashData = [$serviceId, $clientHash, $status, $sharedKey];
-        $hashConfirmation = $this->helper->generateAndReturnHash($hashData);
+        $hashConfirmation = $this->helper->generateAndReturnHash($hashData, (int) $store->getId());
 
         $dom = new DOMDocument('1.0', 'UTF-8');
 
@@ -1158,9 +1404,7 @@ class Payment extends AbstractMethod
         $ip = $order->getRemoteIp();
 
         $this->bmLooger->info('PAYMENT:' . __LINE__, [
-            'ip' => $ip,
-            'incrementId' => $order->getIncrementId(),
-            'additionalInformation' => $payment->getAdditionalInformation(),
+            'orderId' => $order->getIncrementId(),
         ]);
 
         $createOrder = $payment->getAdditionalInformation('create_payment') === true || $order->getRemoteIp() === null;
@@ -1176,9 +1420,8 @@ class Payment extends AbstractMethod
                 : [];
 
             $this->bmLooger->info('PAYMENT:' . __LINE__, [
-                'backUrl' => $backUrl,
+                'orderId' => $order->getIncrementId(),
                 'gatewayId' => $gatewayId,
-                'agreementsIds' => $agreementsIds,
             ]);
 
             $params = $this->getFormRedirectFields(
@@ -1259,14 +1502,32 @@ class Payment extends AbstractMethod
 
         $params = (array) $params;
 
-        $this->bmLooger->info('PAYMENT:' . __LINE__, ['params' => $params]);
-
         $url = $this->getUrlGateway();
+        $this->bmLooger->info('PAYMENT:' . __LINE__, [
+            'url' => $url,
+            'serviceId' => $params['ServiceID'] ?? null,
+            'orderId' => $params['OrderID'] ?? null,
+            'amount' => $params['Amount'] ?? null,
+            'currency' => $params['Currency'] ?? null,
+            'gatewayId' => $params['GatewayID'] ?? null,
+        ]);
+
         $this->curl->post($url, $params);
         $response = $this->curl->getBody();
 
-        $this->bmLooger->info('PAYMENT:' . __LINE__, ['response' => $response]);
-        return simplexml_load_string($response);
+        $xml = simplexml_load_string(
+            $response,
+            \SimpleXMLElement::class,
+            LIBXML_NOCDATA | LIBXML_NONET
+        );
+        $this->bmLooger->info('PAYMENT:' . __LINE__, [
+            'orderId' => $params['OrderID'] ?? null,
+            'gatewayId' => $params['GatewayID'] ?? null,
+            'confirmation' => ($xml !== false && property_exists($xml, 'confirmation')) ? (string) $xml->confirmation : null,
+            'status' => ($xml !== false && property_exists($xml, 'status')) ? (string) $xml->status : null,
+        ]);
+
+        return $xml;
     }
 
     public function setCode(string $code): self
@@ -1448,18 +1709,20 @@ class Payment extends AbstractMethod
         if (strpos($orderId, self::QUOTE_PREFIX) === 0) {
             $quoteId = substr($orderId, strlen(self::QUOTE_PREFIX));
 
-            /** @var DataObject|Order[] $orders */
-            $orders = $this->orderCollectionFactory->create()
+            $orderCollection = $this->orderCollectionFactory->create()
                 ->addFieldToFilter('quote_id', $quoteId)
                 ->load();
 
+            /** @var Order[] $orders */
+            $orders = [];
             $orderIds = [];
-            foreach ($orders as $order) {
+            foreach ($orderCollection as $order) {
+                $orders[] = $order;
                 $orderIds[] = $order->getIncrementId();
             }
 
             $this->bmLooger->info('PAYMENT:' . __LINE__, [
-                'quoteId' => (string)$quoteId,
+                'quoteId' => (string) $quoteId,
                 'orderIds' => $orderIds,
             ]);
         } else {
@@ -1470,29 +1733,109 @@ class Payment extends AbstractMethod
         return $orders;
     }
 
+    /**
+     * @throws WebapiUnavailableException
+     */
+    private function shouldUpdateOrder(
+        string $paymentStatus,
+        string $serviceId,
+        string $orderId,
+        string $currency,
+        StoreInterface $store,
+        string $remoteId,
+        float $amount
+    ): bool {
+        if ($paymentStatus === self::PAYMENT_STATUS_FAILURE) {
+            if (!$this->hasOnlyFailureStatuses($serviceId, $orderId, $currency, $store)) {
+                $this->bmLooger->info('Change order ignored');
+                return false;
+            }
+        } elseif ($paymentStatus === self::PAYMENT_STATUS_SUCCESS) {
+            if (!$this->hasVerifiedSuccessStatus($serviceId, $orderId, $currency, $store, $remoteId, $amount)) {
+                $this->bmLooger->error('Change order to SUCCESS ignored - WebAPI verification failed');
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @throws WebapiUnavailableException
+     */
+    private function hasVerifiedSuccessStatus(
+        string $serviceId,
+        string $orderId,
+        string $currency,
+        StoreInterface $store,
+        string $remoteId,
+        float $amount
+    ): bool {
+        $response = $this->fetchVerifiedTransactionStatus($serviceId, $orderId, $currency, $store);
+
+        $hasPending = false;
+        foreach ($response->transactions->transaction as $transaction) {
+            $txRemoteId = trim((string) $transaction->remoteID);
+            $txOrderId = trim((string) $transaction->orderID);
+            $txCurrency = strtoupper(trim((string) $transaction->currency));
+            $txStatus = trim((string) $transaction->paymentStatus);
+            $txAmount = (float) str_replace(',', '.', (string) $transaction->amount);
+
+            if ($txOrderId !== $orderId || $txCurrency !== strtoupper($currency)) {
+                continue;
+            }
+
+            if ($txRemoteId === $remoteId
+                && $txStatus === self::PAYMENT_STATUS_SUCCESS
+                && abs(round($txAmount, 2) - round($amount, 2)) < 0.001
+            ) {
+                return true;
+            }
+
+            if ($txRemoteId === $remoteId && $txStatus === self::PAYMENT_STATUS_PENDING) {
+                $hasPending = true;
+            }
+        }
+
+        if ($hasPending) {
+            $this->bmLooger->warning('PAYMENT:' . __LINE__ . ' - WebAPI still reports PENDING for SUCCESS ITN, deferring for retry', [
+                'serviceId' => $serviceId,
+                'orderId' => $orderId,
+                'remoteId' => $remoteId,
+                'currency' => $currency,
+            ]);
+            throw new WebapiUnavailableException('WebAPI still reports PENDING for SUCCESS ITN');
+        }
+
+        $this->bmLooger->error('PAYMENT:' . __LINE__ . ' - WebAPI did not confirm SUCCESS transaction', [
+            'serviceId' => $serviceId,
+            'orderId' => $orderId,
+            'remoteId' => $remoteId,
+            'currency' => $currency,
+        ]);
+
+        return false;
+    }
+
+    /**
+     * @throws WebapiUnavailableException
+     */
     private function hasOnlyFailureStatuses(
         string $serviceId,
         string $orderId,
         string $currency,
         StoreInterface $store
     ): bool {
-        $response = $this->webapi->transactionStatus($serviceId, $orderId, $currency, $store);
+        $response = $this->fetchVerifiedTransactionStatus($serviceId, $orderId, $currency, $store);
 
         $this->bmLooger->info('PAYMENT:' . __LINE__, [
             'serviceId' => $serviceId,
             'orderId' => $orderId,
             'currency' => $currency,
-            'transactions' => json_decode(json_encode($response), true),
         ]);
 
         foreach ($response->transactions->transaction as $transaction) {
             $status = (string) $transaction->paymentStatus;
-
-            $this->bmLooger->info('PAYMENT:' . __LINE__, [
-                'paymentStatus' => $status,
-                'transaction' => json_decode(json_encode($transaction), true),
-            ]);
-
             if ($status !== self::PAYMENT_STATUS_FAILURE) {
                 $this->bmLooger->info('Has not final status.');
                 return false;
@@ -1500,6 +1843,129 @@ class Payment extends AbstractMethod
         }
 
         $this->bmLooger->info('Has ONLY FAILURE statuses');
+        return true;
+    }
+
+    /**
+     * @throws WebapiUnavailableException
+     */
+    private function fetchVerifiedTransactionStatus(
+        string $serviceId,
+        string $orderId,
+        string $currency,
+        StoreInterface $store
+    ): SimpleXMLElement {
+        $response = $this->webapi->transactionStatus($serviceId, $orderId, $currency, $store);
+        if (!$response instanceof SimpleXMLElement) {
+            $this->bmLooger->error('PAYMENT:' . __LINE__ . ' - transactionStatus WebAPI unavailable', [
+                'serviceId' => $serviceId,
+                'orderId' => $orderId,
+                'currency' => $currency,
+            ]);
+            throw new WebapiUnavailableException('Autopay transactionStatus WebAPI is unavailable');
+        }
+
+        if (!$this->isValidTransactionStatusResponse($response, $serviceId, $currency, $store)) {
+            $this->bmLooger->error('PAYMENT:' . __LINE__ . ' - Invalid transactionStatus WebAPI signature or serviceID', [
+                'serviceId' => $serviceId,
+                'orderId' => $orderId,
+                'currency' => $currency,
+            ]);
+            throw new WebapiUnavailableException('Autopay transactionStatus WebAPI returned invalid response');
+        }
+
+        return $response;
+    }
+
+    private function isValidTransactionStatusResponse(
+        SimpleXMLElement $response,
+        string $expectedServiceId,
+        string $currency,
+        StoreInterface $store
+    ): bool {
+        $storeId = (int) $store->getId();
+        $sharedKey = trim($this->configProvider->getSharedKey($currency, $storeId));
+        $hashAlgorithm = trim($this->configProvider->getHashAlgorithm($storeId));
+        $hashSeparator = $this->configProvider->getHashSeparator($storeId);
+        $remoteHash = trim((string) $response->hash);
+
+        if ($response->getName() !== 'transactionList'
+            || !isset($response->transactions)
+            || $sharedKey === ''
+            || $hashAlgorithm === ''
+            || $remoteHash === ''
+            || trim((string) $response->serviceID) !== trim($expectedServiceId)
+        ) {
+            return false;
+        }
+
+        $hashFields = [
+            'orderID', 'remoteID', 'amount', 'currency', 'gatewayID', 'paymentDate',
+            'paymentStatus', 'paymentStatusDetails', 'startAmount', 'addressIP', 'title',
+            'invoiceNumber', 'customerNumber', 'customerEmail', 'customerPhone',
+            'verificationStatus', 'gatewayCustomerID', 'schemeTransactionID',
+            'transferDate', 'receiverName',
+        ];
+        $hashValues = [trim((string) $response->serviceID)];
+        foreach ($response->transactions->transaction as $tx) {
+            foreach ($hashFields as $field) {
+                $val = isset($tx->$field) ? (string) $tx->$field : '';
+                if ($val !== '') {
+                    $hashValues[] = $val;
+                }
+            }
+            foreach (['customerData', 'cardData', 'recurringData', 'blikData', 'verificationStatusReasons'] as $sub) {
+                if (isset($tx->$sub)) {
+                    foreach ($tx->$sub->children() as $child) {
+                        $val = (string) $child;
+                        if ($val !== '') {
+                            $hashValues[] = $val;
+                        }
+                    }
+                }
+            }
+        }
+        $hashValues[] = $sharedKey;
+
+        return hash_equals(hash($hashAlgorithm, implode($hashSeparator, $hashValues)), $remoteHash);
+    }
+
+    private function isOrderMatchingNotification(
+        Order $order,
+        string $serviceId,
+        string $currency,
+        float $amount,
+        string $paymentStatus,
+        float $expectedAmount
+    ): bool {
+        $expectedCurrency = (string) $order->getOrderCurrencyCode();
+        $expectedServiceId = $this->configProvider->getServiceID($expectedCurrency, (int) $order->getStoreId());
+
+        if (strtoupper($currency) !== strtoupper($expectedCurrency)
+            || $expectedServiceId === ''
+            || $expectedServiceId !== $serviceId
+        ) {
+            $this->bmLooger->error('PAYMENT:' . __LINE__ . ' - ServiceID or currency mismatch', [
+                'orderId' => $order->getIncrementId(),
+                'expectedCurrency' => $expectedCurrency,
+                'receivedCurrency' => $currency,
+                'expectedServiceId' => $expectedServiceId,
+                'receivedServiceId' => $serviceId,
+            ]);
+            return false;
+        }
+
+        if ($paymentStatus === self::PAYMENT_STATUS_SUCCESS
+            && ($amount <= 0 || round($amount, 2) + 0.001 < round($expectedAmount, 2))
+        ) {
+            $this->bmLooger->error('PAYMENT:' . __LINE__ . ' - Amount mismatch', [
+                'orderId' => $order->getIncrementId(),
+                'expectedAmount' => number_format(round($expectedAmount, 2), 2, '.', ''),
+                'receivedAmount' => number_format(round($amount, 2), 2, '.', ''),
+            ]);
+            return false;
+        }
+
         return true;
     }
 }
