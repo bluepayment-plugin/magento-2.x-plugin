@@ -2,6 +2,7 @@
 
 namespace BlueMedia\BluePayment\Controller\Adminhtml\Gateway;
 
+use BlueMedia\BluePayment\Controller\Adminhtml\Gateway;
 use BlueMedia\BluePayment\Helper\Gateways;
 use BlueMedia\BluePayment\Logger\Logger;
 use Magento\Backend\App\Action;
@@ -12,6 +13,8 @@ use Magento\Framework\View\Result\PageFactory;
 
 class Synchronize extends Action
 {
+    public const ADMIN_RESOURCE = Gateway::ADMIN_RESOURCE;
+
     /** @var ManagerInterface */
     public $messageManager;
 

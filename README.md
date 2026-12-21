@@ -13,8 +13,8 @@ Do najważniejszych funkcji modułu zalicza się:
   - na stronie sklepu – zintegrowany, klient przenoszony jest od razu do banku lub na stronę płatności kartą.
   
 ### Wymagania
-- Wersja Magento: 2.3.0 – 2.4.8.
-- Wersja PHP: 7.4 – 8.4 (zgodna z wymaganiami danej wersji Magento).
+- Wersja Magento: 2.3.0 – 2.4.9.
+- Wersja PHP: 7.4 – 8.5 (zgodna z wymaganiami danej wersji Magento).
 
 ### Zgodność z Hyvä Checkout
 Moduł `BlueMedia_BluePayment` obsługuje standardowy checkout Magento. Dla sklepów korzystających z Hyvä Checkout dostępny jest osobny moduł kompatybilności: `BlueMedia_HyvaPayment`.
@@ -31,12 +31,15 @@ Instaluj go tylko wtedy, gdy sklep używa Hyvä Checkout. Szczegółowa instrukc
 
 ## Instalacja
 
-### Poprzez composera
+### Poprzez Composera
 1. Wykonaj komendę:
 ```
 composer require bluepayment-plugin/module-bluepayment
 ```
-2. Przejdź do aktywacji modułu
+2. Przejdź do aktywacji modułu.
+
+> [!IMPORTANT]
+> Poprawki bezpieczeństwa i krytyczne poprawki błędów wydajemy również dla starszych wersji modułu bez zmiany numeru wersji bazowej (jako wydania poprawkowe `-pX`, np. `2.34.6-p1`). Jeśli nie możesz od razu przejść na najnowszą wersję, nie ograniczaj zależności w `composer.json` do dokładnego numeru wersji — użyj zakresu `~X.Y.Z` lub `X.Y.Z.*` i regularnie uruchamiaj `composer update`. Szczegóły znajdziesz w sekcji [Zalecane zarządzanie wersją w Composerze](#zalecane-zarządzanie-wersją-w-composerze).
 
 ### Poprzez paczkę .zip
 1. Pobierz najnowszą wersję modułu z tej [strony](https://github.com/bluepayment-plugin/magento-2.x-plugin/archive/refs/heads/master.zip).
@@ -71,6 +74,55 @@ unzip -o -d app/code/BlueMedia/BluePayment bm-bluepayment-*.zip && rm bm-bluepay
 6. Kliknij **Enable**, żeby wyłączyć swój sklep internetowy na czas aktywacji bramki płatności.
 7. Aktywacja może potrwać kilka minut. Gdy zakończy się sukcesem, zobaczysz następujący komunikat:
    ![install3.png](docs/install3.png "Screenshot")
+
+
+## Aktualizacja
+
+### Przez Composera
+1. Wykonaj komendę:
+```bash
+composer update bluepayment-plugin/module-bluepayment
+bin/magento setup:upgrade
+bin/magento setup:di:compile
+bin/magento cache:flush
+```
+
+### Zalecane zarządzanie wersją w Composerze
+
+Dla starszych wersji modułu wydajemy poprawki bezpieczeństwa oraz krytyczne poprawki błędów **bez zmiany numeru wersji bazowej** — jako wydania poprawkowe z sufiksem `-pX` (np. `2.34.6-p1`, `2.33.1-p4`).
+
+Jeśli Twój sklep nie może od razu zaktualizować modułu do najnowszej wersji (np. ze względu na własne modyfikacje lub harmonogram wdrożeń), **nie wpisuj dokładnego numeru wersji** (np. `"2.34.6"`), ponieważ taki zapis uniemożliwia pobieranie wydań `-pX`. Zamiast tego ustaw w `composer.json` odpowiedni zakres wersji i regularnie uruchamiaj `composer update bluepayment-plugin/module-bluepayment`:
+
+| Zapis w `composer.json` | Co pobierze `composer update` | Dla kogo |
+|---|---|---|
+| `"~2.34.6"` *(zalecane)* | Wydania poprawkowe `-pX` oraz kolejne wydania patch w ramach linii `2.34.x` (np. `2.34.6-p1`, `2.34.7`), **bez** aktualizacji do wersji `2.35.0`. | Sklepy chcące pozostać na stabilnej linii minor i otrzymywać poprawki błędów oraz bezpieczeństwa. |
+| `"2.34.6.*"` | **Wyłącznie** wydania poprawkowe `-pX` dla konkretnej wersji `2.34.6` (np. `2.34.6-p1`, `2.34.6-p2`), bez aktualizacji do wersji `2.34.7`. | Sklepy z rygorystyczną kontrolą zmian, które chcą pozostać na jednej wersji bazowej i pobierać wyłącznie poprawki bezpieczeństwa i krytycznych błędów. |
+| `"^2.34.6"` *(domyślne przy `composer require`)* | Wszystkie nowsze wersje w ramach `2.x` (w tym nowe funkcje, np. `2.35.0`). | Sklepy utrzymujące moduł zawsze w najnowszej wersji. |
+
+Przykładowa konfiguracja w `composer.json` (pozostanie na konkretnej wersji bazowej z automatycznym pobieraniem poprawek `-pX`):
+
+```json
+{
+    "require": {
+        "bluepayment-plugin/module-bluepayment": "2.34.6.*"
+    }
+}
+```
+
+> [!NOTE]
+> Zalecamy instalację i regularne aktualizowanie modułu przez Composera (dostępność nowych wydań, w tym `-pX`, sprawdzisz poleceniem `composer outdated bluepayment-plugin/module-bluepayment` lub na [Packagist](https://packagist.org/packages/bluepayment-plugin/module-bluepayment)). Przy instalacji ręcznej (`.zip`) Composer nie zarządza modułem — dostępne wydania poprawkowe trzeba sprawdzać samodzielnie.
+
+### Przez paczkę .zip
+1. Pobierz najnowszą wersję wtyczki z tej [strony](https://github.com/bluepayment-plugin/magento-2.x-plugin/archive/refs/heads/master.zip) (lub konkretne wydanie poprawkowe z listy [tagów na GitHubie](https://github.com/bluepayment-plugin/magento-2.x-plugin/tags)).
+2. Wgraj plik .zip do katalogu głównego Magento.
+3. Będąc w katalogu głównym Magento, wykonaj następujące komendy:
+```bash
+unzip -o -d app/code/BlueMedia/BluePayment bm-bluepayment-*.zip && rm bm-bluepayment-*.zip
+bin/magento setup:upgrade
+bin/magento setup:di:compile
+bin/magento cache:flush
+```
+4. Moduł jest już aktywny.
 
 
 ## Konfiguracja
@@ -436,30 +488,6 @@ bin/magento cache:flush
 | 2.21.2                | 1.2.6                        | 2.4.2 - 2.4.5 | 7.4 - 8.1   |
 
 Szczegóły znajdziesz w rozdziale poświęconym [GraphQL](https://developers.autopay.pl/online/wtyczki/magento-2/pwa-studio) oraz [Magento PWA](https://developers.autopay.pl/online/wtyczki/magento-2/graphql).
-
-
-## Aktualizacja
-
-### Przez composera
-1. Wykonaj komendę
-```bash
-composer update bluepayment-plugin/module-bluepayment
-bin/magento setup:upgrade
-bin/magento setup:di:compile
-bin/magento cache:flush
-```
-
-### Przez paczkę .zip
-1. Pobierz najnowszą wersję wtyczki z tej [strony](https://github.com/bluepayment-plugin/magento-2.x-plugin/archive/refs/heads/master.zip).
-2. Wgraj plik .zip do katalogu głównego Magento
-3. Będąc w katalogu głównym Magento, wykonaj następujące komendy:
-```bash
-unzip -o -d app/code/BlueMedia/BluePayment bm-bluepayment-*.zip && rm bm-bluepayment-*.zip
-bin/magento setup:upgrade
-bin/magento setup:di:compile
-bin/magento cache:flush
-```
-4. Moduł jest już aktywny.
 
 
 ## Dezaktywacja modułu

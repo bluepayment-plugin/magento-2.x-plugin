@@ -2,6 +2,7 @@
 
 namespace BlueMedia\BluePayment\Controller\Adminhtml\Gateway;
 
+use BlueMedia\BluePayment\Controller\Adminhtml\Gateway;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpGetActionInterface;
@@ -10,6 +11,8 @@ use Magento\Framework\View\Result\PageFactory;
 
 class Index extends Action implements HttpGetActionInterface
 {
+    public const ADMIN_RESOURCE = Gateway::ADMIN_RESOURCE;
+
     /** @var PageFactory */
     public $resultPageFactory;
 
@@ -26,14 +29,6 @@ class Index extends Action implements HttpGetActionInterface
         $this->resultPageFactory = $resultPageFactory;
 
         parent::__construct($context);
-    }
-
-    /**
-     * @return bool
-     */
-    protected function _isAllowed()
-    {
-        return $this->_authorization->isAllowed('BlueMedia_BluePayment::gateway');
     }
 
     /**

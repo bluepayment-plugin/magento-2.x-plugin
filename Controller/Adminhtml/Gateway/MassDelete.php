@@ -2,6 +2,7 @@
 
 namespace BlueMedia\BluePayment\Controller\Adminhtml\Gateway;
 
+use BlueMedia\BluePayment\Controller\Adminhtml\Gateway;
 use BlueMedia\BluePayment\Model\ResourceModel\Gateway\CollectionFactory;
 use Exception;
 use Magento\Backend\App\Action;
@@ -14,12 +15,7 @@ use Magento\Ui\Component\MassAction\Filter;
 
 class MassDelete extends Action implements HttpPostActionInterface
 {
-    /**
-     * Authorization level of a basic admin session
-     *
-     * @see _isAllowed()
-     */
-    const ADMIN_RESOURCE = 'BlueMedia_BluePayment::gateway';
+    public const ADMIN_RESOURCE = Gateway::ADMIN_RESOURCE;
 
     /**
      * @var Filter
