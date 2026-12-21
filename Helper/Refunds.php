@@ -154,7 +154,12 @@ class Refunds extends Data
             ];
             $hashSeparator = $this->getConfigValue('hash_separator', $storeId) ?: self::DEFAULT_HASH_SEPARATOR;
 
-            if ($loadResult['hash'] != hash($hashMethod, implode($hashSeparator, $valuesForHash))) {
+            $expectedHash = hash($hashMethod, implode($hashSeparator, $valuesForHash));
+            if (
+                !isset($loadResult['hash'])
+                || !is_string($loadResult['hash'])
+                || !hash_equals($expectedHash, $loadResult['hash'])
+            ) {
                 return [
                     'error' => true,
                     'message' => __('Invalid response hash!'),
@@ -269,12 +274,12 @@ class Refunds extends Data
         $hashSeparator = $this->getConfigValue('hash_separator', $storeId) ?: self::DEFAULT_HASH_SEPARATOR;
         $data['Hash'] = hash($hashMethod, implode($hashSeparator, array_merge(array_values($data), [$hashKey])));
 
-        $this->logger->info('REFUNDS:' . __LINE__, ['data' => $data]);
+        $this->logger->info('REFUNDS:' . __LINE__, ['data' => array_diff_key($data, ['Hash' => true])]);
 
         try {
             $response = (array)$this->apiClient->call($refundAPIUrl, $data);
 
-            $this->logger->info('REFUNDS:' . __LINE__, ['response' => $response]);
+            $this->logger->info('REFUNDS:' . __LINE__, ['response' => array_diff_key($response, ['hash' => true, 'Hash' => true])]);
 
             return $response;
         } catch (Exception $e) {
