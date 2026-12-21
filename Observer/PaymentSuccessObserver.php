@@ -55,7 +55,6 @@ class PaymentSuccessObserver implements ObserverInterface
             $this->logger->info('CheckoutSubmitObserver:' . __LINE__.' - Checkout submit', [
                 'order_id' => $order->getId(),
                 'client_id' => $clientId,
-                'api_secret' => $apiSecret
             ]);
 
             if ($clientId && $apiSecret) {
@@ -112,10 +111,9 @@ class PaymentSuccessObserver implements ObserverInterface
                 $response = $this->curl->getBody();
 
                 $this->logger->info('CheckoutSubmitObserver:' . __LINE__.' - Checkout submit', [
-                    'urlParams' => $urlParams,
-                    'payload' => $payload,
+                    'order_id' => $order->getId(),
+                    'measurement_id' => $urlParams['measurement_id'],
                     'statusCode' => $statusCode,
-                    'response' => $response,
                 ]);
             }
         }

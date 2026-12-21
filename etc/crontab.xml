@@ -4,5 +4,8 @@
         <job name="bluepayment_gateway_synchronization" instance="BlueMedia\BluePayment\Cron\Synchronization" method="execute">
             <schedule>*/5 * * * *</schedule>
         </job>
+        <job name="bluepayment_itn_retry" instance="BlueMedia\BluePayment\Cron\ItnRetry" method="execute">
+            <schedule>*/5 * * * *</schedule>
+        </job>
     </group>
 </config>
