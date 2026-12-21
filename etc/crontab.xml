@@ -8,5 +8,9 @@
         <job name="bluepayment_refund_status_updater" instance="BlueMedia\BluePayment\Cron\RefundStatusUpdater" method="execute">
             <schedule>*/5 * * * *</schedule>
         </job>
+
+        <job name="bluepayment_itn_retry" instance="BlueMedia\BluePayment\Cron\ItnRetry" method="execute">
+            <schedule>*/5 * * * *</schedule>
+        </job>
     </group>
 </config>
