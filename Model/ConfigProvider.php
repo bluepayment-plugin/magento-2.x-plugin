@@ -694,4 +694,40 @@ class ConfigProvider implements ConfigProviderInterface
     {
         return (float) $this->checkoutSession->getQuote()->getGrandTotal();
     }
+
+    public function getServiceID(string $currency = 'PLN', ?int $storeId = null): string
+    {
+        return (string) $this->scopeConfig->getValue(
+            'payment/bluepayment/' . strtolower($currency) . '/service_id',
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+    }
+
+    public function getSharedKey(string $currency = 'PLN', ?int $storeId = null): string
+    {
+        return (string) $this->scopeConfig->getValue(
+            'payment/bluepayment/' . strtolower($currency) . '/shared_key',
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+    }
+
+    public function getHashSeparator(?int $storeId = null): string
+    {
+        return (string) $this->scopeConfig->getValue(
+            'payment/bluepayment/hash_separator',
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+    }
+
+    public function getHashAlgorithm(?int $storeId = null): string
+    {
+        return (string) $this->scopeConfig->getValue(
+            'payment/bluepayment/hash_algorithm',
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        ) ?: 'sha256';
+    }
 }
