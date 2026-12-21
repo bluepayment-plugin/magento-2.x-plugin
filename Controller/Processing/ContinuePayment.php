@@ -124,30 +124,63 @@ class ContinuePayment extends Action
         try {
             $payment = $this->paymentFactory->create();
 
-            $orderId = $this->getRequest()->getParam('order_id', 0);
+            $orderId = $this->getRequest()->getParam('order_id');
             $hash = $this->getRequest()->getParam('hash');
 
-            $order = $this->orderFactory->create()->loadByIncrementId($orderId);
-            $orderPayment = $order->getPayment();
+            if (!is_string($orderId) || trim($orderId) === '' || !is_string($hash) || trim($hash) === '') {
+                $this->messageManager->addErrorMessage(__('Invalid hash for order.'));
+                return $this->_redirect('/');
+            }
 
-            $currency = strtolower($order->getOrderCurrencyCode());
-            $serviceId = $this->scopeConfig->getValue(
+            $order = $this->orderFactory->create()->loadByIncrementId($orderId);
+            if (!$order->getId()) {
+                $this->messageManager->addErrorMessage(__('Invalid hash for order.'));
+                return $this->_redirect('/');
+            }
+
+            $storeId = (int) $order->getStoreId();
+            $useBaseCurrency = (bool) $this->scopeConfig->getValue(
+                'payment/bluepayment/use_base_currency',
+                ScopeInterface::SCOPE_STORE,
+                $storeId
+            );
+            $currency = strtolower((string) ($useBaseCurrency ? $order->getBaseCurrencyCode() : $order->getOrderCurrencyCode()));
+            $serviceId = (string) $this->scopeConfig->getValue(
                 'payment/bluepayment/' . $currency . '/service_id',
                 ScopeInterface::SCOPE_STORE,
-                $order->getStoreId()
+                $storeId
             );
-            $sharedKey = $this->scopeConfig->getValue(
+            $sharedKey = (string) $this->scopeConfig->getValue(
                 'payment/bluepayment/' . $currency . '/shared_key',
                 ScopeInterface::SCOPE_STORE,
-                $order->getStoreId()
+                $storeId
             );
 
-            $validHash = $this->helper->isValidReturnHash($serviceId, $order->getIncrementId(), $sharedKey, $hash);
+            $hashLocal = $this->helper->generateContinuationHash($order, $serviceId, $sharedKey);
+            $validHash = $hashLocal !== null && hash_equals($hashLocal, $hash);
+            if (!$validHash) {
+                $legacyHash = $this->helper->generateLegacyContinuationHash($order, $serviceId, $sharedKey);
+                $validHash = $legacyHash !== null && hash_equals($legacyHash, $hash);
+            }
+            if (!$validHash && $useBaseCurrency && strtolower((string) $order->getOrderCurrencyCode()) !== $currency) {
+                $orderCurrency = strtolower((string) $order->getOrderCurrencyCode());
+                $orderServiceId = (string) $this->scopeConfig->getValue(
+                    'payment/bluepayment/' . $orderCurrency . '/service_id',
+                    ScopeInterface::SCOPE_STORE,
+                    $storeId
+                );
+                $orderSharedKey = (string) $this->scopeConfig->getValue(
+                    'payment/bluepayment/' . $orderCurrency . '/shared_key',
+                    ScopeInterface::SCOPE_STORE,
+                    $storeId
+                );
+                $legacyOrderHash = $this->helper->generateLegacyContinuationHash($order, $orderServiceId, $orderSharedKey);
+                $validHash = $legacyOrderHash !== null && hash_equals($legacyOrderHash, $hash);
+            }
 
             $this->logger->info('CONTINUE: ' . __LINE__, [
                 'serviceId' => $serviceId,
                 'orderId' => $order->getIncrementId(),
-                'hash' => $hash,
             ]);
 
             if (!$validHash) {
@@ -162,6 +195,7 @@ class ContinuePayment extends Action
                 return $this->_redirect('/');
             }
 
+            $orderPayment = $order->getPayment();
             $existingUrl = (string) $orderPayment->getAdditionalInformation('bluepayment_redirect_url');
             if ($existingUrl) {
                 // Already generated
@@ -175,7 +209,13 @@ class ContinuePayment extends Action
             ]);
             $params = $payment->getFormRedirectFields($order);
 
-            $this->logger->info('CONTINUE: ' . __LINE__, $params);
+            $this->logger->info('CONTINUE: ' . __LINE__, [
+                'serviceId' => $params['ServiceID'] ?? null,
+                'orderId' => $params['OrderID'] ?? $orderId,
+                'amount' => $params['Amount'] ?? null,
+                'currency' => $params['Currency'] ?? null,
+                'gatewayId' => $params['GatewayID'] ?? null,
+            ]);
             $returnUrl = $payment->createPaymentLink($order, $params);
 
             return $this->_redirect($returnUrl);

@@ -192,8 +192,9 @@ class Webapi extends Data
                 'ServiceID' => $serviceId,
                 'OrderID' => $orderId,
             ],
-            $this->getConfigValue('shared_key', $currency, $storeId),
-            $this->getTransactionStatusUrl()
+            (string) $this->getConfigValue('shared_key', $currency, $storeId),
+            $this->getTransactionStatusUrl($storeId),
+            $storeId
         );
     }
 
@@ -216,7 +217,8 @@ class Webapi extends Data
 
         return $this->scopeConfig->getValue(
             'payment/bluepayment/' . $name,
-            ScopeInterface::SCOPE_STORE
+            ScopeInterface::SCOPE_STORE,
+            $storeId
         );
     }
 
@@ -259,25 +261,26 @@ class Webapi extends Data
     /**
      * @return string
      */
-    private function getTransactionStatusUrl(): string
+    private function getTransactionStatusUrl(?int $storeId = null): string
     {
-        if ($this->getConfigValue('test_mode')) {
-            return $this->getConfigValue('transaction_status_url_test');
+        if ($this->getConfigValue('test_mode', null, $storeId)) {
+            return (string) $this->getConfigValue('transaction_status_url_test', null, $storeId);
         }
 
-        return $this->getConfigValue('transaction_status_url_prod');
+        return (string) $this->getConfigValue('transaction_status_url_prod', null, $storeId);
     }
 
     /**
      * @param array $data
      * @param  string  $hashKey
      * @param  string  $url
+     * @param  int|null  $storeId
      *
      * @return SimpleXMLElement|false
      */
-    private function callXMLApi(array $data, string $hashKey, string $url)
+    private function callXMLApi(array $data, string $hashKey, string $url, ?int $storeId = null)
     {
-        $data = $this->prepareData($data, $hashKey);
+        $data = $this->prepareData($data, $hashKey, $storeId);
 
         try {
             return $this->apiClient->call($url, $data);
@@ -291,12 +294,13 @@ class Webapi extends Data
      * @param array $data
      * @param  string  $hashKey
      * @param  string  $url
+     * @param  int|null  $storeId
      *
      * @return bool|array
      */
-    private function callAPI(array $data, string $hashKey, string $url)
+    private function callAPI(array $data, string $hashKey, string $url, ?int $storeId = null)
     {
-        $data = $this->prepareData($data, $hashKey);
+        $data = $this->prepareData($data, $hashKey, $storeId);
 
         try {
             return $this->apiClient->callJson($url, $data);
@@ -309,13 +313,14 @@ class Webapi extends Data
     /**
      * @param  array  $data
      * @param  string  $hashKey
+     * @param  int|null  $storeId
      *
      * @return array
      */
-    private function prepareData(array $data, string $hashKey): array
+    private function prepareData(array $data, string $hashKey, ?int $storeId = null): array
     {
-        $hashMethod = $this->getConfigValue('hash_algorithm');
-        $hashSeparator = $this->getConfigValue('hash_separator') ?? self::DEFAULT_HASH_SEPARATOR;
+        $hashMethod = $this->getConfigValue('hash_algorithm', null, $storeId);
+        $hashSeparator = $this->getConfigValue('hash_separator', null, $storeId) ?? self::DEFAULT_HASH_SEPARATOR;
         $data['Hash'] = hash($hashMethod, implode($hashSeparator, array_merge(array_values($data), [$hashKey])));
         return $data;
     }
