@@ -1,6 +1,7 @@
 ## Version 2.27.1-p4
 - Hardened ITN/recurring notification validation and WebAPI transaction status verification.
 - Reduced sensitive data written to module logs and improved multi-currency and multishipping handling.
+- Fixed currency selection on return from the payment gateway when the store accepts payments in its base currency.
 
 ## Version 2.27.1-p3
 - Improve request validation.
