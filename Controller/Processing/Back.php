@@ -134,7 +134,15 @@ class Back extends Action
             }
 
             /** @var Order $order */
-            $currency = strtolower($order->getOrderCurrencyCode() ?? '');
+            $storeId = (int) $order->getStoreId();
+            $useBaseCurrency = $this->scopeConfig->isSetFlag(
+                'payment/bluepayment/use_base_currency',
+                ScopeInterface::SCOPE_STORE,
+                $storeId
+            );
+            $currency = strtolower(
+                $useBaseCurrency ? (string) $order->getBaseCurrencyCode() : (string) $order->getOrderCurrencyCode()
+            );
 
             /** @var Order\Payment $payment */
             $payment = $order->getPayment();
@@ -143,19 +151,21 @@ class Back extends Action
                 $serviceId = $this->scopeConfig->getValue(
                     'payment/bluepayment/' . $currency . '/service_id',
                     ScopeInterface::SCOPE_STORE,
-                    $order->getStoreId()
+                    $storeId
                 );
                 $sharedKey = $this->scopeConfig->getValue(
                     'payment/bluepayment/' . $currency . '/shared_key',
                     ScopeInterface::SCOPE_STORE,
-                    $order->getStoreId()
+                    $storeId
                 );
 
                 $this->logger->info('BACK:' . __LINE__, [
                     'serviceId' => $serviceId,
                     'orderId' => $orderId,
                 ]);
-                if ($order->getId() && $this->helper->isValidReturnHash($serviceId, $orderId, $sharedKey, $hash)) {
+                if ($order->getId()
+                    && $this->helper->isValidReturnHash($serviceId, $orderId, $sharedKey, $hash, $storeId)
+                ) {
                     $this->logger->info('BACK:' . __LINE__ . ' Klucz autoryzacji transakcji poprawny');
                     $status = $this->getBluePaymentState($payment);
 

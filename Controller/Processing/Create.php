@@ -173,22 +173,19 @@ class Create extends Action
                 return $this->_redirect($isPaid ? 'checkout/onepage/success' : 'checkout/cart');
             }
 
-            $currency       = $order->getOrderCurrencyCode();
+            $storeId = (int) $order->getStoreId();
+            $currency = $this->configProvider->isUseBaseCurrency($storeId)
+                ? $order->getBaseCurrencyCode()
+                : $order->getOrderCurrencyCode();
 
             $this->logger->info('CREATE:' . __LINE__, [
                 'orderId' => $order->getId(),
                 'currency' => $currency
             ]);
 
-            $serviceId      = $this->scopeConfig->getValue(
-                'payment/bluepayment/'.strtolower($currency).'/service_id',
-                ScopeInterface::SCOPE_STORE
-            );
-            $sharedKey      = $this->scopeConfig->getValue(
-                'payment/bluepayment/'.strtolower($currency).'/shared_key',
-                ScopeInterface::SCOPE_STORE
-            );
-            $orderId        = $order->getRealOrderId();
+            $serviceId = $this->configProvider->getServiceID($currency, $storeId);
+            $sharedKey = $this->configProvider->getSharedKey($currency, $storeId);
+            $orderId = $order->getRealOrderId();
             $agreementsIds  = $order->getPayment()->hasAdditionalInformation('agreements_ids')
                 ? array_unique(explode(',', $order->getPayment()->getAdditionalInformation('agreements_ids') ?: ''))
                 : [];
@@ -232,7 +229,7 @@ class Create extends Action
                 );
 
                 $hashData  = [$serviceId, $orderId, $sharedKey];
-                $redirectHash = $this->helper->generateAndReturnHash($hashData);
+                $redirectHash = $this->helper->generateAndReturnHash($hashData, $storeId);
 
                 $result = $this->prepareIframeJsonResponse($this->bluepayment->getUrlGateway(), $redirectHash, $params);
 
@@ -266,7 +263,7 @@ class Create extends Action
                     }
 
                     $hashData  = [$serviceId, $orderId, $sharedKey];
-                    $hash = $this->helper->generateAndReturnHash($hashData);
+                    $hash = $this->helper->generateAndReturnHash($hashData, $storeId);
 
                     $params = [
                         'ServiceID' => $serviceId,
@@ -318,7 +315,7 @@ class Create extends Action
                 }
 
                 $hashData  = [$serviceId, $orderId, $sharedKey];
-                $hash = $this->helper->generateAndReturnHash($hashData);
+                $hash = $this->helper->generateAndReturnHash($hashData, $storeId);
 
                 $params = [
                     'ServiceID' => $serviceId,
@@ -347,7 +344,7 @@ class Create extends Action
 
                 if ($automatic === true) {
                     $hashData  = [$serviceId, $orderId, $sharedKey];
-                    $redirectHash = $this->helper->generateAndReturnHash($hashData);
+                    $redirectHash = $this->helper->generateAndReturnHash($hashData, $storeId);
 
                     $result = $this->prepareIframeJsonResponse($this->bluepayment->getUrlGateway(), $redirectHash, $params);
 
@@ -387,7 +384,7 @@ class Create extends Action
 
                 // Otherwise - redirect to "waiting" page
                 $hashData  = [$serviceId, $orderId, $sharedKey];
-                $redirectHash = $this->helper->generateAndReturnHash($hashData);
+                $redirectHash = $this->helper->generateAndReturnHash($hashData, $storeId);
 
                 return $this->_redirect('bluepayment/processing/back', [
                     '_secure' => true,
@@ -442,7 +439,7 @@ class Create extends Action
 
             // Otherwise - redirect to "back" page
             $hashData  = [$serviceId, $orderId, $sharedKey];
-            $redirectHash = $this->helper->generateAndReturnHash($hashData);
+            $redirectHash = $this->helper->generateAndReturnHash($hashData, $storeId);
 
             return $this->_redirect('bluepayment/processing/back', [
                 '_secure' => true,

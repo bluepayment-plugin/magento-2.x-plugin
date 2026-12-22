@@ -430,9 +430,10 @@ class Payment extends AbstractMethod
         int $cardIndex = -1,
         ?string $backUrl = null
     ): array {
-        $orderId       = $order->getRealOrderId();
+        $orderId = $order->getRealOrderId();
+        $storeId = (int) $order->getStoreId();
 
-        if ($this->configProvider->isUseBaseCurrency()) {
+        if ($this->configProvider->isUseBaseCurrency($storeId)) {
             $amount = $order->getBaseGrandTotal();
             $currency = $order->getBaseCurrencyCode();
         } else {
@@ -443,14 +444,8 @@ class Payment extends AbstractMethod
         $amount = number_format($amount, 2, '.', '');
 
         // Config
-        $serviceId     = $this->_scopeConfig->getValue(
-            'payment/bluepayment/' . strtolower($currency) . '/service_id',
-            ScopeInterface::SCOPE_STORE
-        );
-        $sharedKey     = $this->_scopeConfig->getValue(
-            'payment/bluepayment/' . strtolower($currency) . '/shared_key',
-            ScopeInterface::SCOPE_STORE
-        );
+        $serviceId = $this->configProvider->getServiceID($currency, $storeId);
+        $sharedKey = $this->configProvider->getSharedKey($currency, $storeId);
 
         $customerId = $order->getCustomerId();
         $validityTime = $this->getTransactionLifetime($order);
@@ -529,7 +524,7 @@ class Payment extends AbstractMethod
             }
         }
 
-        $hashSeparator = (string) $this->configProvider->getHashSeparator((int) $order->getStoreId());
+        $hashSeparator = (string) $this->configProvider->getHashSeparator($storeId);
         if ($hashSeparator !== '') {
             foreach ($params as $key => $value) {
                 if (is_string($value)) {
@@ -541,7 +536,7 @@ class Payment extends AbstractMethod
         $hashArray = array_values(self::sortParams($params));
         $hashArray[] = $sharedKey;
 
-        $params['Hash'] = $this->helper->generateAndReturnHash($hashArray);
+        $params['Hash'] = $this->helper->generateAndReturnHash($hashArray, $storeId);
 
         return $params;
     }
