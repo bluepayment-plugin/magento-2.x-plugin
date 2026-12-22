@@ -1,6 +1,7 @@
 ## Wersja 2.29.0-p4
 - Wzmocniliśmy walidację powiadomień ITN/recurring oraz weryfikację statusów transakcji przez WebAPI.
 - Ograniczyliśmy zakres danych zapisywanych w logach modułu oraz poprawiliśmy obsługę wielowalutowości i multishippingu.
+- Poprawiliśmy wybór waluty przy powrocie z bramki, gdy sklep przyjmuje płatności w walucie bazowej.
 
 ## Wersja 2.29.0-p3
 - Poprawiliśmy obsługę żądań.

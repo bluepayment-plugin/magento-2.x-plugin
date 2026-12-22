@@ -132,6 +132,7 @@ class PlaceOrder implements PlaceOrderInterface
     {
         $productsList = [];
         $totalToPay = 0;
+        $paymentOrder = null;
 
         foreach ($orderList as $order) {
             $payment = $order->getPayment();
@@ -140,15 +141,11 @@ class PlaceOrder implements PlaceOrderInterface
 
             if ($payment->getMethod() == Payment::METHOD_CODE) {
                 $gatewayId = $payment->getAdditionalInformation('gateway_id');
-                $useBaseCurrency = $this->scopeConfig->isSetFlag(
-                    'payment/bluepayment/use_base_currency',
-                    ScopeInterface::SCOPE_STORE
-                );
+                $paymentOrder = $order;
+                $storeId = (int) $order->getStoreId();
+                $useBaseCurrency = $this->configProvider->isUseBaseCurrency($storeId);
                 $currency = $useBaseCurrency ? $order->getBaseCurrencyCode() : $order->getOrderCurrencyCode();
-                $serviceId = $this->scopeConfig->getValue(
-                    'payment/bluepayment/' . strtolower($currency) . '/service_id',
-                    ScopeInterface::SCOPE_STORE
-                );
+                $serviceId = $this->configProvider->getServiceID($currency, $storeId);
                 // Set Payment Channel to Order
                 $gateway = $this->gatewayFactory->create()
                     ->addFieldToFilter('gateway_service_id', $serviceId)
@@ -159,8 +156,6 @@ class PlaceOrder implements PlaceOrderInterface
                 $order->setPaymentChannel($gateway->getData('gateway_name'));
 
                 $this->logger->info('PlaceOrder:' . __LINE__, ['gatewayID' => $gatewayId]);
-
-                $useBaseCurrency = $this->configProvider->isUseBaseCurrency();
 
                 foreach ($order->getAllItems() as $item) {
                     $productsList[] = [
@@ -186,33 +181,14 @@ class PlaceOrder implements PlaceOrderInterface
             }
         }
 
-        // @ToDo Create Payment
-        $useBaseCurrency = $this->configProvider->isUseBaseCurrency();
-
-        if ($useBaseCurrency) {
-            $totalToPay = 0;
-            foreach ($orderList as $o) {
-                if ($o->getPayment()->getMethod() == Payment::METHOD_CODE) {
-                    $totalToPay += $o->getBaseGrandTotal();
-                }
-            }
-            $currency = $order->getBaseCurrencyCode();
-        } else {
-            $currency = $order->getOrderCurrencyCode();
+        if ($paymentOrder === null) {
+            return [];
         }
 
+        $order = $paymentOrder;
+        $payment = $order->getPayment();
         $amount = number_format(round($totalToPay, 2), 2, '.', '');
-
-        // Config
-        $serviceId = $this->scopeConfig->getValue(
-            'payment/bluepayment/' . strtolower($currency) . '/service_id',
-            ScopeInterface::SCOPE_STORE
-        );
-        $sharedKey = $this->scopeConfig->getValue(
-            'payment/bluepayment/' . strtolower($currency) . '/shared_key',
-            ScopeInterface::SCOPE_STORE
-        );
-
+        $sharedKey = $this->configProvider->getSharedKey($currency, $storeId);
         $customerId = $order->getCustomerId();
 
         $xml = new \SimpleXMLElement('<productList/>');
@@ -306,11 +282,7 @@ class PlaceOrder implements PlaceOrderInterface
             }
         }
 
-        $hashSeparator = (string) $this->scopeConfig->getValue(
-            'payment/bluepayment/hash_separator',
-            ScopeInterface::SCOPE_STORE,
-            $order->getStoreId()
-        );
+        $hashSeparator = $this->configProvider->getHashSeparator($storeId);
         if ($hashSeparator !== '') {
             foreach ($params as $key => $value) {
                 if (is_string($value)) {
@@ -322,16 +294,18 @@ class PlaceOrder implements PlaceOrderInterface
         $hashArray = array_values(Payment::sortParams($params));
         $hashArray[] = $sharedKey;
 
-        $params['Hash'] = $this->helper->generateAndReturnHash($hashArray);
+        $params['Hash'] = $this->helper->generateAndReturnHash($hashArray, $storeId);
 
         $testMode = $this->scopeConfig->getValue(
             'payment/bluepayment/test_mode',
-            ScopeInterface::SCOPE_STORE
+            ScopeInterface::SCOPE_STORE,
+            $storeId
         );
 
         $urlGateway = $this->scopeConfig->getValue(
             'payment/bluepayment/' . ($testMode ? 'test' : 'prod') . '_address_url',
-            ScopeInterface::SCOPE_STORE
+            ScopeInterface::SCOPE_STORE,
+            $storeId
         );
 
         $this->logger->info('PlaceOrder:' . __LINE__, [
