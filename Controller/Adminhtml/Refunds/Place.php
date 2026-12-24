@@ -19,6 +19,8 @@ use Magento\Sales\Model\OrderRepository;
  */
 class Place extends Action
 {
+    public const ADMIN_RESOURCE = 'BlueMedia_BluePayment::refunds';
+
     /**
      * @var \Magento\Framework\Controller\Result\JsonFactory
      */
@@ -98,15 +100,5 @@ class Place extends Action
         $resultJson = $this->resultJsonFactory->create();
 
         return $resultJson->setData($resultObject->getData());
-    }
-
-    /**
-     * GatewaysFactory access rights checking
-     *
-     * @return bool
-     */
-    protected function _isAllowed()
-    {
-        return $this->_authorization->isAllowed('BlueMedia_BluePayment::refunds');
     }
 }

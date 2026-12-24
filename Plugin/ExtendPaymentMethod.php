@@ -21,7 +21,7 @@ class ExtendPaymentMethod
     /** @var ConfigProvider */
     private $configProvider;
 
-    /** @var Gateway[] */
+    /** @var array<string, Gateway|null> */
     private $gateways = [];
 
     /**
@@ -74,33 +74,38 @@ class ExtendPaymentMethod
     }
 
     /**
-     * Modify results of getMethodInstance() call to add in details about Autppay payment methods
+     * Modify results of getMethodInstance() call to add in details about Autopay payment methods
      *
      * @param Data $subject
      * @param callable $proceed
      * @param string $code
      * @return MethodInterface
+     * @throws \UnexpectedValueException When the separated gateway is no longer available.
      * @throws LocalizedException
      * @SuppressWarnings(PMD.UnusedFormalParameter)
      */
     public function aroundGetMethodInstance(Data $subject, callable $proceed, string $code): MethodInterface
     {
-        if (false === strpos($code, Payment::SEPARATED_PREFIX_CODE)) {
+        if (0 !== strpos($code, Payment::SEPARATED_PREFIX_CODE)) {
             return $proceed($code);
+        }
+
+        if (!array_key_exists($code, $this->gateways)) {
+            foreach ($this->configProvider->getSeparatedGateways() as $gateway) {
+                $this->gateways[Payment::SEPARATED_PREFIX_CODE.$gateway->getGatewayId()] = $gateway;
+            }
+        }
+
+        if (!isset($this->gateways[$code])) {
+            // Remember missing codes and let Magento substitute the stored payment method.
+            $this->gateways[$code] = null;
+            throw new \UnexpectedValueException(sprintf('No active gateway for payment method "%s".', $code));
         }
 
         /** @var Payment $payment */
         $payment = $this->factory->create(Payment::class);
         $payment->setCode($code);
-
-        if (! $this->gateways) {
-            foreach ($this->configProvider->getSeparatedGateways() as $gateway) {
-                $this->gateways[Payment::SEPARATED_PREFIX_CODE.$gateway['gateway_id']] = $gateway;
-            }
-        }
-
-        $model = $this->gateways[$code];
-        $payment->setGatewayModel($model);
+        $payment->setGatewayModel($this->gateways[$code]);
 
         return $payment;
     }

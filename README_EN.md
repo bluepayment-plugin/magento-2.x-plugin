@@ -15,8 +15,8 @@ The main functions of the module include:
 
 
 ### Requirements
-- Magento version: 2.3.0 - 2.4.8.
-- PHP version: 7.4 - 8.4 (according to the requirements of your Magento version).
+- Magento version: 2.3.0 - 2.4.9.
+- PHP version: 7.4 - 8.5 (according to the requirements of your Magento version).
 
 ### Hyvä Checkout compatibility
 `BlueMedia_BluePayment` supports the standard Magento checkout. For stores using Hyvä Checkout, a separate compatibility module is available: `BlueMedia_HyvaPayment`.
@@ -34,12 +34,15 @@ Install it only when the store uses Hyvä Checkout. See the [Hyvä module README
 
 ## Installation
 
-### With composer
+### With Composer
 1. Execute the command:
 ```
 composer require bluepayment-plugin/module-bluepayment
 ```
-2. Activate the module
+2. Activate the module.
+
+> [!IMPORTANT]
+> We also publish security fixes and critical bug fixes for older module versions without changing the base version (as `-pX` patch releases, e.g. `2.34.6-p1`). If you cannot upgrade to the latest release right away, do not restrict the dependency in `composer.json` to an exact version — use `~X.Y.Z` or `X.Y.Z.*` and run `composer update` regularly. See [Recommended version constraints in Composer](#recommended-version-constraints-in-composer) for details.
 
 ### Via the zip package
 1. Download the latest version of the module from this [site](https://github.com/bluepayment-plugin/magento-2.x-plugin/archive/refs/heads/master.zip).
@@ -74,6 +77,55 @@ and the module will be activated.
 7. Click **Enable** to disable your online store while the payment gateway is activated..
 8. Activation may take a few minutes. When it is successful, you will see the following message:
    ![install3.png](docs/install3.png "Screenshot")
+
+
+## Update
+
+### Via Composer
+1. Execute commands:
+```bash
+composer update bluepayment-plugin/module-bluepayment
+bin/magento setup:upgrade
+bin/magento setup:di:compile
+bin/magento cache:flush
+```
+
+### Recommended version constraints in Composer
+
+We publish security fixes and critical bug fixes for older module versions **without changing the base version**, released as patch versions with a `-pX` suffix (e.g. `2.34.6-p1`, `2.33.1-p4`).
+
+If your store cannot immediately upgrade to the latest release (for example, due to custom modifications or your deployment schedule), **do not specify an exact version** (such as `"2.34.6"`), as this prevents Composer from installing `-pX` patch releases. Instead, configure an appropriate version constraint in `composer.json` and run `composer update bluepayment-plugin/module-bluepayment` regularly:
+
+| Constraint in `composer.json` | What `composer update` installs | Best for |
+|---|---|---|
+| `"~2.34.6"` *(recommended)* | `-pX` patch releases and subsequent patch versions within the `2.34.x` line (e.g. `2.34.6-p1`, `2.34.7`), **without** upgrading to `2.35.0`. | Stores that want to stay on a stable minor line while receiving bug and security fixes. |
+| `"2.34.6.*"` | **Only** `-pX` patch releases for the exact `2.34.6` version (e.g. `2.34.6-p1`, `2.34.6-p2`), without upgrading to `2.34.7`. | Stores with strict change control that want to remain on a single base version and receive only security and critical bug fixes. |
+| `"^2.34.6"` *(default for `composer require`)* | All newer `2.x` releases, including new features (e.g. `2.35.0`). | Stores keeping the module on the latest version. |
+
+Example `composer.json` entry (staying on a specific base version while automatically receiving `-pX` patch releases):
+
+```json
+{
+    "require": {
+        "bluepayment-plugin/module-bluepayment": "2.34.6.*"
+    }
+}
+```
+
+> [!NOTE]
+> We recommend installing and regularly updating the module via Composer (you can check for available updates, including `-pX` releases, with `composer outdated bluepayment-plugin/module-bluepayment` or on [Packagist](https://packagist.org/packages/bluepayment-plugin/module-bluepayment)). With manual `.zip` installations, Composer does not manage the module and available patch releases must be checked manually.
+
+### Via the zip package
+1. Download the latest version of the plugin from this [site](https://github.com/bluepayment-plugin/magento-2.x-plugin/archive/refs/heads/master.zip) (or a specific patch release from [GitHub Tags](https://github.com/bluepayment-plugin/magento-2.x-plugin/tags)).
+2. Upload the zip file to your Magento root directory.
+3. While in the Magento root directory, run the following commands:
+```bash
+unzip -o -d app/code/BlueMedia/BluePayment bm-bluepayment-*.zip && rm bm-bluepayment-*.zip
+bin/magento setup:upgrade
+bin/magento setup:di:compile
+bin/magento cache:flush
+```
+4. The module is already active.
 
 
 ## Configuration
@@ -399,30 +451,6 @@ bin/magento cache:flush
 GraphQL module repository: https://github.com/bluepayment-plugin/module-bluepayment-graphql
 
 PWA Studio module is available at: https://github.com/bluepayment-plugin/bluepayment-pwa-studio
-
-
-## Update
-
-### Via composer
-1. Execute commands:
-```bash
-composer update bluepayment-plugin/module-bluepayment
-bin/magento setup:upgrade
-bin/magento setup:di:compile
-bin/magento cache:flush
-```
-
-### Via the zip package
-1. Download the latest version of the plugin from this [site](https://github.com/bluepayment-plugin/magento-2.x-plugin/archive/refs/heads/master.zip).
-2. Upload the zip file to your Magento root directory.
-3. While in the Magento root directory, run the following commands:
-```bash
-unzip -o -d app/code/BlueMedia/BluePayment bm-bluepayment-*.zip && rm bm-bluepayment-*.zip
-bin/magento setup:upgrade
-bin/magento setup:di:compile
-bin/magento cache:flush
-```
-4. The module is already active.
 
 
 ## Deactivate module

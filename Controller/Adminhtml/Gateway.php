@@ -17,6 +17,8 @@ use BlueMedia\BluePayment\Logger\Logger;
  */
 abstract class Gateway extends Action
 {
+    public const ADMIN_RESOURCE = 'BlueMedia_BluePayment::gateway';
+
     /** @var Registry */
     public $coreRegistry;
 
@@ -54,16 +56,6 @@ abstract class Gateway extends Action
         $this->gatewayFactory = $gatewayFactory;
         $this->gatewayRepository = $gatewayRepository;
         $this->logger = $logger;
-    }
-
-    /**
-     * GatewaysFactory access rights checking
-     *
-     * @return bool
-     */
-    protected function _isAllowed()
-    {
-        return $this->_authorization->isAllowed('BlueMedia_BluePayment::gateways');
     }
 
     /**

@@ -1,11 +1,20 @@
+# Co nowego w module bramki płatności Autopay?
+
+> [!NOTE]
+> Poprawki bezpieczeństwa i krytyczne poprawki błędów wydajemy również dla starszych wersji modułu z sufiksem `-pX` (np. `2.33.1-p4`, `2.34.6-p2`) bez zmiany numeru wersji bazowej. Pełną listę dostępnych wersji znajdziesz na [Packagist](https://packagist.org/packages/bluepayment-plugin/module-bluepayment), a zalecenia dotyczące konfiguracji Composera w [README](README.md#zalecane-zarządzanie-wersją-w-composerze).
+
+## Wersja 2.34.7
+- Dodaliśmy obsługę Magento 2.4.9 z PHP 8.5.
+- Ujednoliciliśmy uprawnienia ACL (`ADMIN_RESOURCE`) w kontrolerach panelu administracyjnego dla bramek płatniczych i zwrotów.
+- Poprawiliśmy obsługę brakujących lub nieaktywnych separowanych metod płatności.
+- Zaktualizowaliśmy dokumentację o zalecenia dotyczące wersji `-pX` w Composerze.
+
 ## Wersja 2.34.6-p2
 - Wzmocniliśmy walidację powiadomień ITN/recurring oraz weryfikację statusów transakcji przez WebAPI.
 - Ograniczyliśmy zakres danych zapisywanych w logach modułu oraz poprawiliśmy obsługę wielowalutowości i multishippingu.
 
 ## Wersja 2.34.6-p1
 - Poprawiliśmy obsługę żądań.
-
-# Co nowego w module bramki płatności Autopay?
 
 ## Wersja 2.34.6
 - Przygotowaliśmy ponowne wydanie wersji 2.34.5.

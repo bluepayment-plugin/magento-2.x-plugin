@@ -2,6 +2,7 @@
 
 namespace BlueMedia\BluePayment\Controller\Adminhtml\Gateway;
 
+use BlueMedia\BluePayment\Controller\Adminhtml\Gateway;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\Controller\Result\Json;
@@ -16,10 +17,7 @@ use BlueMedia\BluePayment\Model\ResourceModel\Gateway\CollectionFactory as Gatew
  */
 class InlineEdit extends Action implements HttpPostActionInterface
 {
-    /**
-     * @see _isAllowed()
-     */
-    const ADMIN_RESOURCE = 'BlueMedia_BluePayment::gateways';
+    public const ADMIN_RESOURCE = Gateway::ADMIN_RESOURCE;
 
     /**
      * @var GatewayResource
