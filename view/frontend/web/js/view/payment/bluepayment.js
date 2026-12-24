@@ -59,9 +59,6 @@ define([
                 case model.gatewaysIds.google_pay:
                     component = 'BlueMedia_BluePayment/js/view/payment/method-renderer/bluepayment-google-pay';
                     break;
-                case model.gatewaysIds.apple_pay:
-                    component = 'BlueMedia_BluePayment/js/view/payment/method-renderer/bluepayment-apple-pay';
-                    break;
                 default:
                     component = 'BlueMedia_BluePayment/js/view/payment/method-renderer/bluepayment-separated';
                     break;

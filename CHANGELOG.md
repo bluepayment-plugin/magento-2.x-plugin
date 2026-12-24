@@ -4,6 +4,7 @@
 > Poprawki bezpieczeństwa i krytyczne poprawki błędów wydajemy również dla starszych wersji modułu z sufiksem `-pX` (np. `2.33.1-p4`, `2.34.6-p2`) bez zmiany numeru wersji bazowej. Pełną listę dostępnych wersji znajdziesz na [Packagist](https://packagist.org/packages/bluepayment-plugin/module-bluepayment), a zalecenia dotyczące konfiguracji Composera w [README](README.md#zalecane-zarządzanie-wersją-w-composerze).
 
 ## Wersja 2.34.7
+- Udostępniliśmy wyświetlanie metody płatności Apple Pay na każdym urządzeniu i w każdej przeglądarce (usunięcie ograniczenia `ApplePaySession` i dedykowanego widoku Apple Pay).
 - Dodaliśmy obsługę Magento 2.4.9 z PHP 8.5.
 - Ujednoliciliśmy uprawnienia ACL (`ADMIN_RESOURCE`) w kontrolerach panelu administracyjnego dla bramek płatniczych i zwrotów.
 - Poprawiliśmy obsługę brakujących lub nieaktywnych separowanych metod płatności.

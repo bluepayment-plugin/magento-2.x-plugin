@@ -61,9 +61,5 @@ define([
 
             return true;
         },
-
-        canUseApplePay: function() {
-            return window.ApplePaySession && ApplePaySession.canMakePayments();
-        },
     });
 });

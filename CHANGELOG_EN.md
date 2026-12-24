@@ -4,6 +4,7 @@
 > Security fixes and critical bug fixes are also published for older module versions with a `-pX` suffix (e.g. `2.33.1-p4`, `2.34.6-p2`) without changing the base version. See [Packagist](https://packagist.org/packages/bluepayment-plugin/module-bluepayment) for the full list of available versions and [README_EN.md](README_EN.md#recommended-version-constraints-in-composer) for recommended Composer constraints.
 
 ## Version 2.34.7
+- Enabled displaying the Apple Pay payment method on all devices and browsers (removed the `ApplePaySession` restriction and custom Apple Pay renderer/template).
 - Added support for Magento 2.4.9 with PHP 8.5.
 - Standardized ACL permissions (`ADMIN_RESOURCE`) in adminhtml gateway and refund controllers.
 - Fixed handling of missing or inactive separated payment methods.
