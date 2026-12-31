@@ -31,6 +31,12 @@ class Analytics
     /** @var Data */
     private $taxHelper;
 
+    /** @var array<int, Collection> */
+    private $pendingProductCollections = [];
+
+    /** @var array<int, ?string> */
+    private $categoryNames = [];
+
     public function __construct(
         AnalyticsHelper $analyticsHelper,
         Session $checkoutSession,
@@ -97,9 +103,16 @@ class Analytics
      * Get all queued GA events.
      *
      * @return array
+     * @throws NoSuchEntityException
      */
     public function getEvents(): array
     {
+        foreach ($this->pendingProductCollections as $collection) {
+            if ($collection->isLoaded()) {
+                $this->parseProductCollection($collection);
+            }
+        }
+
         $data = $this->checkoutSession->getAnalyticsData();
 
         if (!is_array($data)) {
@@ -117,6 +130,18 @@ class Analytics
     public function clearEvents(): void
     {
         $this->checkoutSession->setAnalyticsData([]);
+        $this->pendingProductCollections = [];
+    }
+
+    /**
+     * Reset request-scoped state for long-running PHP application servers.
+     *
+     * @return void
+     */
+    public function _resetState(): void
+    {
+        $this->pendingProductCollections = [];
+        $this->categoryNames = [];
     }
 
     /**
@@ -144,18 +169,29 @@ class Analytics
         $category = $product->getCategory();
 
         if ($category) {
+            $categoryId = (int) $category->getId();
+            if ($categoryId > 0 && array_key_exists($categoryId, $this->categoryNames)) {
+                return $this->categoryNames[$categoryId];
+            }
+
             $parents = $category->getParentCategories();
             if ($parents) {
                 $categoryNames = [];
 
-                foreach ($category->getParentCategories() as $parentCategory) {
+                foreach ($parents as $parentCategory) {
                     $categoryNames[] = $parentCategory->getName();
                 }
 
-                return implode('/', $categoryNames);
+                $name = implode('/', $categoryNames);
+            } else {
+                $name = $category->getName();
             }
 
-            return $category->getName();
+            if ($categoryId > 0) {
+                $this->categoryNames[$categoryId] = $name;
+            }
+
+            return $name;
         }
 
         return null;
@@ -187,20 +223,30 @@ class Analytics
     /**
      * Parse product collection and add view_item_list GA event to queue.
      *
+     * Unloaded collections are deferred until Magento loads them with pagination and sorting applied.
+     *
      * @param Collection $collection
      * @return void
      * @throws NoSuchEntityException
      */
     public function parseProductCollection(Collection $collection): void
     {
-        if (! $this->isGoogleAnalytics4Available()) {
+        if (!$this->isGoogleAnalytics4Available()) {
             return;
         }
+
+        $collectionId = spl_object_id($collection);
+        if (!$collection->isLoaded()) {
+            $this->pendingProductCollections[$collectionId] = $collection;
+            return;
+        }
+
+        unset($this->pendingProductCollections[$collectionId]);
 
         $position = 0;
 
         $items = [];
-        foreach ($collection as $product) {
+        foreach ($collection->getItems() as $product) {
             $items[] = [
                 'id'            => $product->getSku(),
                 'name'          => $product->getName(),

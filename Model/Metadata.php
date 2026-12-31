@@ -8,7 +8,7 @@ use Magento\Framework\App\ProductMetadataInterface;
 
 class Metadata
 {
-    private const VERSION = '2.34.7';
+    private const VERSION = '2.34.8';
 
     /** @var ProductMetadataInterface */
     private $productMetadata;

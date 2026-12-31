@@ -17,9 +17,6 @@
     </event>
 
     <!-- Analytics -->
-    <event name="catalog_block_product_list_collection">
-        <observer name="analytics_product_list" instance="BlueMedia\BluePayment\Observer\CatalogProductListObserver" />
-    </event>
     <event name="bluemedia_payment_success">
         <observer name="analytics_checkout_submit" instance="BlueMedia\BluePayment\Observer\PaymentSuccessObserver"/>
     </event>

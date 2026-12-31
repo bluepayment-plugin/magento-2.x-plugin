@@ -3,6 +3,7 @@
 namespace BlueMedia\BluePayment\Observer;
 
 use BlueMedia\BluePayment\Model\Analytics;
+use Magento\Catalog\Model\ResourceModel\Product\Collection;
 use Magento\Framework\Event\Observer;
 use Magento\Framework\Event\ObserverInterface;
 
@@ -23,6 +24,8 @@ class CatalogProductListObserver implements ObserverInterface
     public function execute(Observer $observer)
     {
         $productCollection = $observer->getEvent()->getCollection();
-        $this->analytics->parseProductCollection($productCollection);
+        if ($productCollection instanceof Collection) {
+            $this->analytics->parseProductCollection($productCollection);
+        }
     }
 }

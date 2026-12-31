@@ -8,4 +8,9 @@
     <event name="controller_front_send_response_before">
         <observer name="bluepayment_disable_processing_response_cache" instance="BlueMedia\BluePayment\Observer\DisableProcessingResponseCache" />
     </event>
+
+    <!-- Analytics -->
+    <event name="catalog_block_product_list_collection">
+        <observer name="analytics_product_list" instance="BlueMedia\BluePayment\Observer\CatalogProductListObserver" />
+    </event>
 </config>
